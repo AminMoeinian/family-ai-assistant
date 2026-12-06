@@ -87,12 +87,11 @@ const FREE_FAILOVER_CHAIN: Array<{ provider: ProviderId; modelId: string }> = [
   { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
   { provider: 'gemini', modelId: 'gemini-3.8-flash' },
   { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
-  { provider: 'groq', modelId: 'llama-3.3-70b-versatile' },
-  { provider: 'cerebras', modelId: 'llama-3.3-70b' },
+  { provider: 'groq', modelId: 'openai/gpt-oss-20b' },
   { provider: 'openrouter', modelId: 'meta-llama/llama-3.3-70b-instruct:free' },
   { provider: 'mistral', modelId: 'mistral-small-latest' },
-  { provider: 'nvidia', modelId: 'meta/llama-3.3-70b-instruct' },
   { provider: 'huggingface', modelId: 'Qwen/Qwen2.5-72B-Instruct' },
+  { provider: 'nvidia', modelId: 'meta/llama-3.3-70b-instruct' },
   { provider: 'cohere', modelId: 'command-a-03-2025' },
 ];
 
@@ -136,7 +135,7 @@ function pickAutoCandidates(
       { provider: 'openrouter', modelId: 'deepseek/deepseek-r1:free' },
       { provider: 'nvidia', modelId: 'meta/llama-3.3-70b-instruct' },
       { provider: 'huggingface', modelId: 'Qwen/Qwen2.5-72B-Instruct' },
-      { provider: 'groq', modelId: 'llama-3.3-70b-versatile' },
+      { provider: 'groq', modelId: 'openai/gpt-oss-20b' },
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
     ];
   } else if (isWritingOrTranslate) {
@@ -149,7 +148,7 @@ function pickAutoCandidates(
   } else if (effort === 'low' || text.length < 90) {
     ranked = [
       { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
-      { provider: 'groq', modelId: 'llama-3.3-70b-versatile' },
+      { provider: 'groq', modelId: 'openai/gpt-oss-20b' },
       { provider: 'cerebras', modelId: 'llama-3.3-70b' },
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
@@ -158,7 +157,7 @@ function pickAutoCandidates(
     ranked = [
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-      { provider: 'groq', modelId: 'llama-3.3-70b-versatile' },
+      { provider: 'groq', modelId: 'openai/gpt-oss-20b' },
       { provider: 'cerebras', modelId: 'llama-3.3-70b' },
     ];
   }
@@ -173,10 +172,11 @@ function pickAutoCandidates(
   });
 }
 
-const DEPRECATED_GEMINI: Record<string, string> = {
+const DEPRECATED_MODELS: Record<string, string> = {
   'gemini-2.5-flash': 'gemini-4-hydrogen',
   'gemini-2.0-flash': 'gemini-4-hydrogen',
   'gemini-1.5-flash': 'gemini-3.5-flash-lite',
+  'llama-3.3-70b-versatile': 'openai/gpt-oss-20b',
 };
 
 // =============================================================================
@@ -405,7 +405,7 @@ async function openUpstreamStream(opts: {
   const finalSystemPrompt = `${opts.systemPrompt}${effortDirective}`;
 
   if (opts.provider === 'gemini') {
-    const model = DEPRECATED_GEMINI[opts.modelId] || opts.modelId;
+    const model = DEPRECATED_MODELS[opts.modelId] || opts.modelId;
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model
     )}:streamGenerateContent?alt=sse&key=${encodeURIComponent(opts.apiKey)}`;
@@ -492,11 +492,12 @@ async function openUpstreamStream(opts: {
     headers['X-Title'] = 'Hearth AI Family Assistant';
   }
 
+  const effectiveModelId = DEPRECATED_MODELS[opts.modelId] || opts.modelId;
   return fetch(endpoint, {
     method: 'POST',
     headers,
     body: JSON.stringify({
-      model: opts.modelId,
+      model: effectiveModelId,
       stream: true,
       stream_options: { include_usage: true },
       messages: [
@@ -754,7 +755,12 @@ export default {
 
       const errText = await upstream.text().catch(() => '');
       lastError = errText.slice(0, 240) || `Provider ${c.provider} returned HTTP ${upstream.status}`;
-      if (upstream.status !== 429 && upstream.status < 500) {
+      const retryable =
+        upstream.status === 429 ||
+        upstream.status === 404 ||
+        upstream.status >= 500 ||
+        errText.includes('model_not_found');
+      if (!retryable) {
         return jsonResponse({ error: lastError }, upstream.status, cors);
       }
     }

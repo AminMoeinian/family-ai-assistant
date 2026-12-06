@@ -217,7 +217,7 @@ const FREE_FAILOVER_CHAIN: Array<{ provider: ProviderId; modelId: string }> = [
   { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
   { provider: 'gemini', modelId: 'gemini-3.8-flash' },
   { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
-  { provider: 'groq', modelId: 'llama-3.3-70b-versatile' },
+  { provider: 'groq', modelId: 'openai/gpt-oss-20b' },
   { provider: 'cerebras', modelId: 'llama-3.3-70b' },
   { provider: 'openrouter', modelId: 'meta-llama/llama-3.3-70b-instruct:free' },
   { provider: 'mistral', modelId: 'mistral-small-latest' },
