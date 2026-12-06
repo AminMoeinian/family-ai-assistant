@@ -573,12 +573,14 @@ const OPENAI_ENDPOINTS: Partial<Record<ProviderId, string>> = {
   openai: 'https://api.openai.com/v1/chat/completions',
 };
 
+// Failover chain prioritizes ultra-high-quota Groq (28,800 req/day on 2x pool) first
+// so failing over from NVIDIA/OpenRouter/Cohere NEVER drains precious Gemini Hydrogen quota!
 const FREE_FAILOVER_CHAIN: Array<{ provider: ProviderId; modelId: string }> = [
-  { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-  { provider: 'gemini', modelId: 'gemini-3.8-flash' },
   { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
-  { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
   { provider: 'groq', modelId: 'openai/gpt-oss-120b' },
+  { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
+  { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+  { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
   { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
   { provider: 'nvidia', modelId: 'mistralai/mistral-large-4-1t-a52b' },
   { provider: 'openrouter', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
@@ -1252,13 +1254,16 @@ async function openUpstreamStream(opts: {
   }
 
   const effectiveModelId = DEPRECATED_MODELS[opts.modelId] || opts.modelId;
+  // NVIDIA NIM / Cohere / Mistral strictly reject `stream_options` with 400/422!
+  const supportsStreamOptions =
+    opts.provider === 'openai' || opts.provider === 'groq' || opts.provider === 'openrouter';
   return fetch(endpoint, {
     method: 'POST',
     headers,
     body: JSON.stringify({
       model: effectiveModelId,
       stream: true,
-      stream_options: { include_usage: true },
+      ...(supportsStreamOptions ? { stream_options: { include_usage: true } } : {}),
       messages: [
         { role: 'system', content: finalSystemPrompt },
         ...opts.messages.slice(-30).map((m) => {
@@ -1610,9 +1615,13 @@ export default {
 
       for (const apiKey of apiKeys) {
         const wantGeminiTool = useNativeGeminiGoogleSearch && c.provider === 'gemini';
-        // Strict TTFB timeout so a slow cold-start provider never hangs the user for 30s!
+        // Strict TTFB timeout: give explicitly chosen NVIDIA/OpenRouter models 22s, keep Auto snappy at 11s
         const ttfbMs =
-          c.provider === 'nvidia' || c.provider === 'openrouter' ? 11_000 : 15_000;
+          c.provider === 'nvidia' || c.provider === 'openrouter'
+            ? isAuto
+              ? 11_000
+              : 22_000
+            : 15_000;
         let upstream: Response;
         try {
           const controller = new AbortController();
