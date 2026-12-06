@@ -705,71 +705,57 @@ function pickAutoCandidates(
       { provider: 'anthropic', modelId: 'claude-sonnet-4-5' },
     ];
   } else if (enableWebSearch) {
-    // Fast + smart synthesis models for grounded live web search results
+    // Highest quality + fast synthesis models for grounded live web search results
     ranked = [
-      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
       { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
-      { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
       { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
+      { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
     ];
   } else if (effort === 'high' || isCodingOrMath || hasFile || text.length > 400) {
-    // Strongest frontier reasoning & coding pool (fast-first: Hydrogen / Groq Qwen / Kimi K3.1 / Mistral 1T)
+    // Strongest frontier reasoning & coding pool
     ranked = [
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
       { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
       { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
-      { provider: 'groq', modelId: 'openai/gpt-oss-120b' },
       { provider: 'nvidia', modelId: 'mistralai/mistral-large-4-1t-a52b' },
+      { provider: 'groq', modelId: 'openai/gpt-oss-120b' },
       { provider: 'openrouter', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
-      { provider: 'cohere', modelId: 'command-a-reasoning-08-2025' },
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
     ];
   } else if (isWritingOrTranslate) {
-    // Best Persian & English writing, translation, and nuance models
-    const isTranslate = /\b(translate|translation)\b|(ترجمه)/.test(text);
-    ranked = isTranslate
-      ? [
-          { provider: 'cohere', modelId: 'command-a-translate-08-2025' },
-          { provider: 'gemini', modelId: 'gemini-3.8-flash' },
-          { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-          { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
-        ]
-      : [
-          { provider: 'gemini', modelId: 'gemini-3.8-flash' },
-          { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
-          { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-          { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
-        ];
-  } else if (effort === 'low' || text.length < 90) {
-    // Rotate quick tasks across our strongest fast models (no weak filler models!)
-    const slot = Date.now() % 3;
-    const fastPool: Array<{ provider: ProviderId; modelId: string }> = [
+    // Top quality Persian & English writing/translation
+    ranked = [
+      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+      { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
+      { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
+    ];
+  } else if (effort === 'low') {
+    // Low effort explicitly asked for instant speed: Groq Qwen 3.8 (~250ms!) -> Gemini 3.8 Flash
+    ranked = [
       { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
       { provider: 'groq', modelId: 'openai/gpt-oss-120b' },
-    ];
-    ranked = [
-      ...fastPool.slice(slot),
-      ...fastPool.slice(0, slot),
-      { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
     ];
   } else {
-    // Everyday balanced queries stay strictly on top fast/strong models
-    const slot = Date.now() % 3;
-    const midPool: Array<{ provider: ProviderId; modelId: string }> = [
-      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
-      { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
-      { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
-    ];
-    ranked = [
-      ...midPool.slice(slot),
-      ...midPool.slice(0, slot),
-      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-      { provider: 'groq', modelId: 'openai/gpt-oss-120b' },
-      { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
-    ];
+    // Default / Everyday: ALWAYS prioritize top quality + fast speed (Hydrogen & Groq Qwen 3.8 & 3.8 Flash — never slow/robotic fallbacks first!)
+    const useGroq = text.length < 70 && Date.now() % 2 === 0;
+    ranked = useGroq
+      ? [
+          { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
+          { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+          { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+          { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
+        ]
+      : [
+          { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+          { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+          { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
+          { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
+        ];
   }
 
   const combined = [...ranked, ...FREE_FAILOVER_CHAIN];
@@ -1182,7 +1168,7 @@ async function openUpstreamStream(opts: {
           ? 4096
           : isNeon
             ? 1024
-            : 512;
+            : 256;
     return fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

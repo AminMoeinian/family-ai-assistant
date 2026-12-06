@@ -347,7 +347,7 @@ function buildSystemPrompt(opts: {
   includeMemories: boolean;
 }): string {
   const sections: string[] = [
-    'You are Hearth AI, a warm, helpful, thoughtful, and family-friendly AI assistant. Give clear, accurate, well-structured answers using Markdown when helpful. Reply in the same language the user writes in (including fluent, natural Persian when asked in Persian).',
+    'You are Hearth AI, a sharp, warm, thoughtful, and highly capable AI assistant. Give clear, direct, accurate, well-structured answers using Markdown when helpful. Reply in the same language the user writes in — when writing Persian, use natural, fluent, idiomatic modern Persian (never stiff or robotic literal translations).',
   ];
 
   const rawProjectInstructions = opts.project?.systemInstructions || '';
@@ -952,59 +952,83 @@ export async function triggerMemoryExtraction(payload: {
   sharedProviders: SharedProvidersConfig;
   userAiSettings: UserAiSettings;
 }): Promise<Array<{ content: string; category: MemoryCategory }>> {
-  if (!payload.userMessage || payload.userMessage.trim().length < 10) return [];
+  const userText = (payload.userMessage || '').trim();
+  if (userText.length < 8) return [];
 
-  // Pick fastest configured free key (personal first, then shared)
+  // Only run background extraction when the message contains personal info, preferences, or explicit remember requests
+  const hasMemorySignal =
+    /(یادت بمونه|یادت باشه|به خاطر بسپار|حفظ کن|فراموش نکن|همیشه|دوست دارم|ترجیح میدم|ترجیح می‌دم|اسمم|شغلم|رشته‌ام|رشتم|دانشجو|مهندس|زندگی می‌کنم|زندگی میکنم|خانواده|همسرم|پسرم|دخترم|مادرم|پدرم|علاقه دارم|هدفم|پروژه‌ام|remember|don't forget|keep in mind|always |i prefer|i like |my name|i work|i study|i live|my job|my family|my goal|my project|call me )/i.test(
+      userText
+    );
+  if (!hasMemorySignal) return [];
+
+  // Prefer user's personal key if available; otherwise route cleanly via the secure Cloudflare Worker proxy!
   let picked: { provider: ProviderId; modelId: string; apiKey: string } | null = null;
   for (const fb of FREE_FAILOVER_CHAIN) {
-    const key =
-      cleanKey(payload.userAiSettings.personalKeys[fb.provider]) ||
-      cleanKey(payload.sharedProviders.keys[fb.provider]);
+    const key = splitKeyPool(payload.userAiSettings.personalKeys[fb.provider])[0];
     if (key) {
       picked = { provider: fb.provider, modelId: fb.modelId, apiKey: key };
       break;
     }
   }
-  if (!picked) return [];
 
   const existingList = payload.existingMemories.slice(0, 30).map((m) => m.content);
-  const prompt = `Extract durable personal facts or preferences about the user so their assistant remembers them later.
-Existing memories:
+  const prompt = `Extract durable personal facts or preferences about the user so their AI assistant remembers them in future chats.
+Existing memories (do NOT duplicate these):
 ${existingList.length ? existingList.map((m) => `- ${m}`).join('\n') : '(none)'}
 
 Rules:
-- Only extract clear, lasting preferences, family context, work/study info, or goals.
+- Extract clear, lasting preferences (e.g., response style, language, tone), personal facts, family info, work/study, or goals.
+- If the user explicitly asks to remember something (e.g. "یادت بمونه..." / "remember that..."), ALWAYS extract it.
+- Write each memory concisely (1 short sentence) in the same language the user used (Persian or English).
 - Return {"memories": []} if nothing new is worth remembering.
-- Return ONLY valid JSON: {"memories": [{"content": "short 1-sentence fact", "category": "preference|fact|family|work|goal|other"}]} (max 2 items).`;
+- Return ONLY valid JSON: {"memories": [{"content": "...", "category": "preference|fact|family|work|goal|other"}]} (max 2 items).`;
 
   try {
     let raw = '';
     const msgs = [
       {
         role: 'user' as const,
-        content: `User said: "${payload.userMessage.slice(0, 1500)}"\nAssistant replied: "${payload.assistantMessage.slice(0, 600)}"`,
+        content: `User said: "${userText.slice(0, 1500)}"\nAssistant replied: "${payload.assistantMessage.slice(0, 500)}"`,
       },
     ];
-    if (picked.provider === 'gemini') {
-      raw = await streamGemini({
-        modelId: picked.modelId,
-        apiKey: picked.apiKey,
-        systemPrompt: prompt,
-        messages: msgs,
-        onToken: () => {},
-      });
+    if (picked) {
+      if (picked.provider === 'gemini') {
+        raw = await streamGemini({
+          modelId: picked.modelId,
+          apiKey: picked.apiKey,
+          systemPrompt: prompt,
+          messages: msgs,
+          onToken: () => {},
+        });
+      } else {
+        raw = await streamOpenAiCompat({
+          provider: picked.provider,
+          modelId: picked.modelId,
+          apiKey: picked.apiKey,
+          systemPrompt: prompt,
+          messages: msgs,
+          onToken: () => {},
+        });
+      }
     } else {
-      raw = await streamOpenAiCompat({
-        provider: picked.provider,
-        modelId: picked.modelId,
-        apiKey: picked.apiKey,
+      // Route via secure Cloudflare Worker proxy using ultra-fast Groq (~250ms, webSearch off)
+      const proxyRes = await streamViaSecureProxy({
+        provider: 'groq',
+        modelId: 'qwen/qwen3.8-27b',
         systemPrompt: prompt,
         messages: msgs,
+        thinkingEffort: 'low',
+        enableWebSearch: false,
+        webSearchMode: 'off',
+        supportsFailover: true,
         onToken: () => {},
       });
+      raw = proxyRes.text;
     }
 
-    const match = raw.match(/\{[\s\S]*\}/);
+    const cleanedRaw = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    const match = cleanedRaw.match(/\{[\s\S]*\}/);
     if (!match) return [];
     const parsed = JSON.parse(match[0]) as {
       memories?: Array<{ content?: string; category?: string }>;
