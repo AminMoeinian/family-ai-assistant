@@ -43,6 +43,7 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 import { useI18n } from '../i18n';
 import { parseChatAttachment } from '../lib/fileParser';
 import { loadMediaFromVault } from '../lib/mediaVault';
+import { exportToDocx, exportToPdf } from '../lib/fileExporters';
 
 interface ChatViewProps {
   profile: UserProfile;
@@ -870,6 +871,43 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               <RotateCcw className="w-3.5 h-3.5" />
                               <span>{t('regenerate')}</span>
                             </button>
+                          )}
+
+                          {msg.content.length > 80 && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void exportToDocx(
+                                    activeProject?.name ||
+                                      msg.content.split('\n')[0]?.replace(/^#+\s*/, '').slice(0, 60) ||
+                                      'Hearth AI Response',
+                                    msg.content
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-xl sm:rounded-lg hover:bg-[var(--bg-elevated)] text-xs sm:text-[11px] transition-colors cursor-pointer"
+                                title={lang === 'fa' ? 'دانلود به صورت Word (.docx)' : 'Export as Word (.docx)'}
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">.docx</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  exportToPdf(
+                                    activeProject?.name ||
+                                      msg.content.split('\n')[0]?.replace(/^#+\s*/, '').slice(0, 60) ||
+                                      'Hearth AI Response',
+                                    msg.content
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-xl sm:rounded-lg hover:bg-[var(--bg-elevated)] text-xs sm:text-[11px] transition-colors cursor-pointer"
+                                title={lang === 'fa' ? 'خروجی PDF' : 'Export as PDF'}
+                              >
+                                <FileText className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">PDF</span>
+                              </button>
+                            </>
                           )}
 
                           {msg.usage && msg.usage.totalTokens > 0 && (

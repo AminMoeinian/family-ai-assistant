@@ -50,13 +50,18 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 import { extractTextFromFile } from '../lib/fileParser';
 import {
   downloadBlob,
-  exportDocumentAsWord,
   exportSlidesAsHtml,
   pickLocalFolder,
   saveFileToLocalFolder,
   supportsLocalFolderPicker,
   type WorkspaceFile,
 } from '../lib/localWorkspace';
+import {
+  exportToDocx,
+  exportToPdf,
+  exportToPptx,
+  exportToXlsx,
+} from '../lib/fileExporters';
 import {
   executeCoworkStep,
   generateCoworkPlan,
@@ -999,46 +1004,80 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
                   </button>
 
                   {activeDeliverable.type === 'doc' && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        exportDocumentAsWord(activeDeliverable.title, activeDeliverable.content, isRtl)
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs font-medium cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      Word (.doc)
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void exportToDocx(activeDeliverable.title, activeDeliverable.content, isRtl)
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs font-medium cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Word (.docx)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          exportToPdf(activeDeliverable.title, activeDeliverable.content, isRtl)
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs font-medium cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        PDF
+                      </button>
+                    </>
                   )}
 
                   {activeDeliverable.type === 'slides' && activeDeliverable.slides && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        exportSlidesAsHtml(activeDeliverable.title, activeDeliverable.slides!, isRtl)
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs font-medium cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      {isFa ? 'دانلود اسلایدها' : 'Export Slides'}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void exportToPptx(activeDeliverable.title, activeDeliverable.slides!, isRtl)
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs font-medium cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        PowerPoint (.pptx)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          exportSlidesAsHtml(activeDeliverable.title, activeDeliverable.slides!, isRtl)
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs font-medium cursor-pointer"
+                      >
+                        HTML / PDF
+                      </button>
+                    </>
                   )}
 
-                  {artifactViewMode === 'preview' && activeDeliverable.type === 'sheet' && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        downloadBlob(
-                          `${activeDeliverable.title}.csv`,
-                          activeDeliverable.content,
-                          'text/csv;charset=utf-8'
-                        )
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs font-medium cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      Excel / CSV
-                    </button>
+                  {activeDeliverable.type === 'sheet' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void exportToXlsx(activeDeliverable.title, activeDeliverable.content, isRtl)
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs font-medium cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Excel (.xlsx)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadBlob(
+                            `${activeDeliverable.title}.csv`,
+                            `\uFEFF${activeDeliverable.content}`,
+                            'text/csv;charset=utf-8'
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs font-medium cursor-pointer"
+                      >
+                        CSV
+                      </button>
+                    </>
                   )}
 
                   {activeDeliverable.type === 'html' && (
