@@ -387,6 +387,72 @@ function getConfiguredProviders(env: Env): Partial<Record<ProviderId, boolean>> 
   return result;
 }
 
+const MODELS_ENDPOINTS: Partial<Record<ProviderId, string>> = {
+  groq: 'https://api.groq.com/openai/v1/models',
+  cerebras: 'https://api.cerebras.ai/v1/models',
+  openrouter: 'https://openrouter.ai/api/v1/models',
+  mistral: 'https://api.mistral.ai/v1/models',
+  nvidia: 'https://integrate.api.nvidia.com/v1/models',
+  huggingface: 'https://router.huggingface.co/v1/models',
+  cohere: 'https://api.cohere.ai/compatibility/v1/models',
+  openai: 'https://api.openai.com/v1/models',
+};
+
+async function fetchLiveModelsForProvider(
+  env: Env,
+  provider: ProviderId
+): Promise<string[]> {
+  const apiKey = getSecretKey(env, provider);
+  if (!apiKey) return [];
+
+  try {
+    if (provider === 'gemini') {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`
+      );
+      if (!res.ok) return [];
+      const data = (await res.json()) as {
+        models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+      };
+      const blocked = ['embedding', 'imagen', 'veo', 'tts', 'audio', 'image', 'aqa', 'robotics'];
+      return (data.models || [])
+        .filter(
+          (m) =>
+            m.name &&
+            m.supportedGenerationMethods?.includes('generateContent') &&
+            !blocked.some((b) => m.name!.toLowerCase().includes(b))
+        )
+        .map((m) => m.name!.replace(/^models\//, ''))
+        .sort()
+        .reverse();
+    }
+
+    const endpoint = MODELS_ENDPOINTS[provider];
+    if (!endpoint) return [];
+
+    const res = await fetch(endpoint, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { data?: Array<{ id?: string }> };
+    let ids = (data.data || []).map((m) => m.id || '').filter(Boolean);
+
+    if (provider === 'openrouter') {
+      ids = ids.filter((id) => id.endsWith(':free'));
+    } else if (provider === 'groq') {
+      ids = ids.filter((id) => !/(whisper|tts|guard|playai)/i.test(id));
+    } else if (provider === 'mistral') {
+      ids = ids.filter((id) => !/(embed|ocr|moderation|voxtral)/i.test(id));
+    } else if (provider === 'openai') {
+      ids = ids.filter((id) => /^(gpt-|o1|o3|o4)/i.test(id));
+    }
+
+    return Array.from(new Set(ids)).sort();
+  } catch {
+    return [];
+  }
+}
+
 async function openUpstreamStream(opts: {
   provider: ProviderId;
   modelId: string;
@@ -647,7 +713,30 @@ export default {
       );
     }
 
-    // 2. Authenticated chat proxy (`POST /chat`)
+    // 2. Live model discovery across all configured providers (returns ONLY model IDs, NEVER keys!)
+    if (url.pathname === '/models' && req.method === 'GET') {
+      const targetProviders: ProviderId[] = [
+        'gemini',
+        'groq',
+        'openrouter',
+        'mistral',
+        'huggingface',
+        'nvidia',
+        'cohere',
+        'cerebras',
+        'openai',
+      ];
+      const entries = await Promise.all(
+        targetProviders.map(async (p) => [p, await fetchLiveModelsForProvider(env, p)] as const)
+      );
+      const modelsByProvider: Partial<Record<ProviderId, string[]>> = {};
+      for (const [p, list] of entries) {
+        if (list.length > 0) modelsByProvider[p] = list;
+      }
+      return jsonResponse({ ok: true, models: modelsByProvider }, 200, cors);
+    }
+
+    // 3. Authenticated chat proxy (`POST /chat`)
     if (url.pathname !== '/chat' || req.method !== 'POST') {
       return jsonResponse({ error: 'Not found.' }, 404, cors);
     }

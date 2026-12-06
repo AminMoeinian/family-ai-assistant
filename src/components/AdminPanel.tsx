@@ -14,6 +14,8 @@ import {
   KeyRound,
   ExternalLink,
   Loader2,
+  RefreshCw,
+  Search,
 } from 'lucide-react';
 import type {
   ModelOption,
@@ -27,7 +29,7 @@ import {
   adminUpdateUser,
   saveModelsConfig,
 } from '../lib/firebase';
-import { callAdminDeleteUser, fetchProxyStatus } from '../lib/api';
+import { callAdminDeleteUser, fetchProxyLiveModels, fetchProxyStatus } from '../lib/api';
 import {
   ALL_PROVIDER_PRESETS,
   DEFAULT_MODELS,
@@ -59,6 +61,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [draftLimits, setDraftLimits] = useState<Record<string, string>>({});
   const [draftModels, setDraftModels] = useState<ModelOption[]>(models);
   const [savingModels, setSavingModels] = useState(false);
+  const [liveCatalog, setLiveCatalog] = useState<Partial<Record<ProviderId, string[]>>>({});
+  const [syncingLive, setSyncingLive] = useState(false);
+  const [liveSearch, setLiveSearch] = useState('');
+  const [liveOpen, setLiveOpen] = useState(false);
   const [proxyStatus, setProxyStatus] = useState<{
     loading: boolean;
     configured: boolean;
@@ -171,6 +177,65 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         sortOrder: prev.length + 1,
       },
     ]);
+  };
+
+  const handleSyncLiveModels = async () => {
+    setSyncingLive(true);
+    setLiveOpen(true);
+    try {
+      const res = await fetchProxyLiveModels();
+      if (!res.ok) {
+        showNotice('err', res.error || 'Could not fetch live models from proxy.');
+        return;
+      }
+      setLiveCatalog(res.models);
+      const total = Object.values(res.models).reduce((sum, arr) => sum + (arr?.length || 0), 0);
+      showNotice('ok', `Synced ${total} real live models across your active providers!`);
+    } finally {
+      setSyncingLive(false);
+    }
+  };
+
+  const handleQuickAddLiveModel = (provider: ProviderId, modelId: string) => {
+    if (draftModels.some((m) => m.provider === provider && m.modelId === modelId)) {
+      showNotice('ok', `${modelId} is already in your model list.`);
+      return;
+    }
+    const cleanName = modelId
+      .split('/')
+      .pop()!
+      .replace(/:free$/, '')
+      .replace(/[-_]/g, ' ')
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+    const lower = modelId.toLowerCase();
+    const category =
+      lower.includes('r1') ||
+      lower.includes('reason') ||
+      lower.includes('qwen') ||
+      lower.includes('kimi') ||
+      lower.includes('hydrogen') ||
+      lower.includes('coder')
+        ? 'reasoning'
+        : lower.includes('mistral') || lower.includes('command')
+          ? 'writing'
+          : 'fast';
+    setDraftModels((prev) => [
+      ...prev,
+      {
+        id: `live-${provider}-${Date.now().toString(36)}`,
+        friendlyName: cleanName,
+        description: `Live ${PROVIDER_LABELS[provider].name} model (${modelId})`,
+        badge: PROVIDER_LABELS[provider].freeTier ? 'Free · Live' : 'Premium',
+        tier: PROVIDER_LABELS[provider].freeTier ? 'free' : 'paid',
+        category,
+        provider,
+        modelId,
+        enabled: true,
+        supportsFailover: true,
+        sortOrder: prev.length + 1,
+      },
+    ]);
+    showNotice('ok', `Added "${cleanName}" — click Save Changes to publish to family!`);
   };
 
   const handleRemoveModel = (index: number) => {
@@ -463,7 +528,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   Toggle which free models family members can pick. Configure free provider keys in the Shared Keys tab.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={syncingLive}
+                  onClick={handleSyncLiveModels}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 hover:bg-[var(--accent)]/15 text-[var(--accent)] text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingLive ? 'animate-spin' : ''}`} />
+                  {syncingLive ? 'Syncing…' : 'Sync Live Models'}
+                </button>
                 <button
                   type="button"
                   onClick={() => setDraftModels(DEFAULT_MODELS)}
@@ -491,6 +565,96 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </button>
               </div>
             </div>
+
+            {/* Interactive Live Model Discovery Panel */}
+            {liveOpen && (
+              <div className="p-4 rounded-2xl bg-[var(--bg-surface)] border border-[var(--accent)]/35 space-y-3 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-semibold text-[var(--text-primary)]">
+                      Live Available Models on Your Active Providers
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)]">
+                      Search (e.g. <code className="font-mono-code">kimi</code>,{' '}
+                      <code className="font-mono-code">qwen</code>,{' '}
+                      <code className="font-mono-code">deepseek</code>,{' '}
+                      <code className="font-mono-code">gemini</code>) and click + to add to your family roster.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 absolute start-2.5 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
+                      <input
+                        type="text"
+                        value={liveSearch}
+                        onChange={(e) => setLiveSearch(e.target.value)}
+                        placeholder="Search kimi, qwen, deepseek…"
+                        className="ps-8 pe-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] w-52"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setLiveOpen(false)}
+                      className="px-2.5 py-1.5 rounded-lg text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+
+                {syncingLive ? (
+                  <div className="flex items-center gap-2 py-4 text-xs text-[var(--text-secondary)]">
+                    <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
+                    Querying live models from Gemini, Groq, OpenRouter, Mistral, HuggingFace…
+                  </div>
+                ) : (
+                  <div className="space-y-3 max-h-72 overflow-y-auto pe-1">
+                    {(Object.entries(liveCatalog) as Array<[ProviderId, string[]]>).map(
+                      ([prov, list]) => {
+                        const q = liveSearch.trim().toLowerCase();
+                        const filtered = q
+                          ? list.filter(
+                              (id) =>
+                                id.toLowerCase().includes(q) ||
+                                PROVIDER_LABELS[prov].name.toLowerCase().includes(q)
+                            )
+                          : list;
+                        if (filtered.length === 0) return null;
+                        return (
+                          <div key={prov} className="space-y-1.5">
+                            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                              {PROVIDER_LABELS[prov].name} ({filtered.length})
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {filtered.slice(0, 40).map((mid) => {
+                                const alreadyAdded = draftModels.some(
+                                  (m) => m.provider === prov && m.modelId === mid
+                                );
+                                return (
+                                  <button
+                                    key={`${prov}:${mid}`}
+                                    type="button"
+                                    onClick={() => handleQuickAddLiveModel(prov, mid)}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-mono-code transition-colors cursor-pointer ${
+                                      alreadyAdded
+                                        ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-400'
+                                        : 'bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]'
+                                    }`}
+                                  >
+                                    <span>{alreadyAdded ? '✓' : '+'}</span>
+                                    <span>{mid}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      }
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {draftModels.map((model, idx) => (

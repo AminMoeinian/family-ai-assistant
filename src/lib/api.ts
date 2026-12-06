@@ -20,6 +20,30 @@ export function getProxyBaseUrl(): string {
   return (import.meta.env.VITE_PROXY_BASE_URL || DEFAULT_PROXY_BASE_URL).trim().replace(/\/+$/, '');
 }
 
+export async function fetchProxyLiveModels(): Promise<{
+  ok: boolean;
+  models: Partial<Record<ProviderId, string[]>>;
+  error?: string;
+}> {
+  const url = getProxyBaseUrl();
+  if (!url) return { ok: false, models: {}, error: 'Proxy URL not configured.' };
+  try {
+    const res = await fetch(`${url}/models`);
+    if (!res.ok) return { ok: false, models: {}, error: `HTTP ${res.status}` };
+    const data = (await res.json()) as {
+      ok?: boolean;
+      models?: Partial<Record<ProviderId, string[]>>;
+    };
+    return { ok: Boolean(data.ok), models: data.models || {} };
+  } catch (err) {
+    return {
+      ok: false,
+      models: {},
+      error: err instanceof Error ? err.message : 'Failed to sync live models.',
+    };
+  }
+}
+
 export async function fetchProxyStatus(): Promise<{
   configured: boolean;
   url: string;
