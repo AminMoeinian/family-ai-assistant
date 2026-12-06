@@ -266,7 +266,7 @@ export async function updateSelfPreferences(
 // Models Config (`config/models`)
 // =============================================================================
 
-const CURRENT_CATALOG_VERSION = 4;
+const CURRENT_CATALOG_VERSION = 5;
 
 export function subscribeModelsConfig(callback: (models: ModelOption[]) => void): () => void {
   const ref = doc(requireDb(), 'config', 'models');

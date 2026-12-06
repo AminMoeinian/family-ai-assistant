@@ -575,19 +575,14 @@ const OPENAI_ENDPOINTS: Partial<Record<ProviderId, string>> = {
 
 const FREE_FAILOVER_CHAIN: Array<{ provider: ProviderId; modelId: string }> = [
   { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-  { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
-  { provider: 'nvidia', modelId: 'mistralai/mistral-large-4-1t-a52b' },
-  { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
   { provider: 'gemini', modelId: 'gemini-3.8-flash' },
   { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
+  { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
   { provider: 'groq', modelId: 'openai/gpt-oss-120b' },
+  { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
+  { provider: 'nvidia', modelId: 'mistralai/mistral-large-4-1t-a52b' },
   { provider: 'openrouter', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
-  { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
-  { provider: 'nvidia', modelId: 'z-ai/glm-5.3-flash' },
-  { provider: 'nvidia', modelId: 'minimaxai/minimax-m3.1-flash' },
   { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
-  { provider: 'groq', modelId: 'openai/gpt-oss-20b' },
-  { provider: 'openrouter', modelId: 'baidu/ernie-5.5-flash-preview:free' },
 ];
 
 /**
@@ -747,26 +742,25 @@ function pickAutoCandidates(
           { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
         ];
   } else if (effort === 'low' || text.length < 90) {
-    // Rotate quick tasks across the fastest sub-second models!
+    // Rotate quick tasks across our strongest fast models (no weak filler models!)
     const slot = Date.now() % 3;
     const fastPool: Array<{ provider: ProviderId; modelId: string }> = [
       { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
-      { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
-      { provider: 'groq', modelId: 'openai/gpt-oss-20b' },
+      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+      { provider: 'groq', modelId: 'openai/gpt-oss-120b' },
     ];
     ranked = [
       ...fastPool.slice(slot),
       ...fastPool.slice(0, slot),
-      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
-      { provider: 'nvidia', modelId: 'z-ai/glm-5.3-flash' },
+      { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
     ];
   } else {
-    // Everyday balanced queries stay strictly on sub-second / fast-TTFB models (zero 20s cold-start queues!)
+    // Everyday balanced queries stay strictly on top fast/strong models
     const slot = Date.now() % 3;
     const midPool: Array<{ provider: ProviderId; modelId: string }> = [
-      { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+      { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
       { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
     ];
     ranked = [
@@ -774,7 +768,7 @@ function pickAutoCandidates(
       ...midPool.slice(0, slot),
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
       { provider: 'groq', modelId: 'openai/gpt-oss-120b' },
-      { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
+      { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
     ];
   }
 
