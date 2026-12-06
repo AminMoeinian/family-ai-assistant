@@ -1,4 +1,4 @@
-import { extractTextFromFile } from './fileParser';
+import { compressImageToDataUrl, extractTextFromFile, isImageFile } from './fileParser';
 
 export interface WorkspaceFile {
   id: string;
@@ -6,6 +6,9 @@ export interface WorkspaceFile {
   size: number;
   content: string;
   source: 'folder' | 'upload';
+  kind?: 'text' | 'image';
+  dataUrl?: string;
+  mimeType?: string;
 }
 
 interface DirEntryLike {
@@ -53,6 +56,7 @@ const READABLE_EXT =
   /\.(docx|xlsx|pptx|pdf|txt|md|markdown|csv|tsv|json|jsonl|xml|yaml|yml|toml|ini|conf|cfg|env\.example|sql|html|htm|css|scss|less|js|jsx|mjs|cjs|ts|tsx|py|java|kt|swift|go|rs|c|cpp|cc|h|hpp|cs|php|rb|sh|bash|zsh|tex|log|svg|rtf)$/i;
 
 const MAX_READABLE_FILES = 40;
+const MAX_VISUAL_IMAGES = 8;
 const MAX_TREE_ENTRIES = 300;
 const MAX_SCAN_DEPTH = 4;
 
@@ -62,11 +66,17 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function buildManifestFile(folderName: string, treeEntries: string[], readableCount: number): WorkspaceFile {
+function buildManifestFile(
+  folderName: string,
+  treeEntries: string[],
+  readableCount: number,
+  imageCount: number
+): WorkspaceFile {
   const summary = [
     `Folder: ${folderName}`,
     `Total items indexed: ${treeEntries.length}${treeEntries.length >= MAX_TREE_ENTRIES ? '+' : ''}`,
-    `Files with full text extracted: ${readableCount}`,
+    `Text/Office/PDF files extracted: ${readableCount}`,
+    `Images attached directly for visual analysis: ${imageCount}`,
     '',
     'Directory listing:',
     ...treeEntries.map((line) => `- ${line}`),
@@ -97,6 +107,7 @@ export async function pickLocalFolder(): Promise<{
   const handle = await picker();
   const files: WorkspaceFile[] = [];
   const treeEntries: string[] = [];
+  let imageCount = 0;
 
   const scanDir = async (dir: { values?: () => AsyncIterable<DirEntryLike> }, prefix: string, depth: number) => {
     if (!dir.values || depth > MAX_SCAN_DEPTH) return;
@@ -117,7 +128,20 @@ export async function pickLocalFolder(): Promise<{
           if (treeEntries.length < MAX_TREE_ENTRIES) {
             treeEntries.push(`${relPath} (${formatBytes(file.size)})`);
           }
-          if (
+          if (isImageFile(file) && imageCount < MAX_VISUAL_IMAGES && file.size > 0 && file.size <= 15 * 1024 * 1024) {
+            const { dataUrl, mimeType } = await compressImageToDataUrl(file);
+            imageCount++;
+            files.push({
+              id: `dir-img-${relPath}-${file.lastModified}`,
+              name: relPath,
+              size: file.size,
+              content: `[Image attached visually as Image #${imageCount}: ${relPath}]`,
+              source: 'folder',
+              kind: 'image',
+              dataUrl,
+              mimeType,
+            });
+          } else if (
             files.length < MAX_READABLE_FILES &&
             READABLE_EXT.test(entry.name) &&
             file.size > 0 &&
@@ -131,6 +155,7 @@ export async function pickLocalFolder(): Promise<{
                 size: file.size,
                 content: text.slice(0, 25000),
                 source: 'folder',
+                kind: 'text',
               });
             }
           }
@@ -146,7 +171,8 @@ export async function pickLocalFolder(): Promise<{
 
   await scanDir(handle, '', 0);
 
-  const manifest = buildManifestFile(handle.name, treeEntries, files.length);
+  const textCount = files.filter((f) => f.kind !== 'image').length;
+  const manifest = buildManifestFile(handle.name, treeEntries, textCount, imageCount);
   return {
     folderName: handle.name,
     handle,
@@ -169,6 +195,7 @@ export async function readFolderFromFileList(fileList: FileList): Promise<{
 
   const files: WorkspaceFile[] = [];
   const treeEntries: string[] = [];
+  let imageCount = 0;
 
   for (const file of rawFiles) {
     const relFull = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
@@ -181,7 +208,24 @@ export async function readFolderFromFileList(fileList: FileList): Promise<{
       treeEntries.push(`${relPath} (${formatBytes(file.size)})`);
     }
 
-    if (
+    if (isImageFile(file) && imageCount < MAX_VISUAL_IMAGES && file.size > 0 && file.size <= 15 * 1024 * 1024) {
+      try {
+        const { dataUrl, mimeType } = await compressImageToDataUrl(file);
+        imageCount++;
+        files.push({
+          id: `dir-img-${relPath}-${file.lastModified}`,
+          name: relPath,
+          size: file.size,
+          content: `[Image attached visually as Image #${imageCount}: ${relPath}]`,
+          source: 'folder',
+          kind: 'image',
+          dataUrl,
+          mimeType,
+        });
+      } catch {
+        // skip unreadable image
+      }
+    } else if (
       files.length < MAX_READABLE_FILES &&
       READABLE_EXT.test(file.name) &&
       file.size > 0 &&
@@ -196,6 +240,7 @@ export async function readFolderFromFileList(fileList: FileList): Promise<{
             size: file.size,
             content: text.slice(0, 25000),
             source: 'folder',
+            kind: 'text',
           });
         }
       } catch {
@@ -204,7 +249,8 @@ export async function readFolderFromFileList(fileList: FileList): Promise<{
     }
   }
 
-  const manifest = buildManifestFile(folderName, treeEntries, files.length);
+  const textCount = files.filter((f) => f.kind !== 'image').length;
+  const manifest = buildManifestFile(folderName, treeEntries, textCount, imageCount);
   return {
     folderName,
     files: [manifest, ...files],

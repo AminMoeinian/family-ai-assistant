@@ -47,7 +47,7 @@ import {
 import { useI18n } from '../i18n';
 import { ModelSelector } from './ModelSelector';
 import { MarkdownRenderer } from './MarkdownRenderer';
-import { extractTextFromFile } from '../lib/fileParser';
+import { compressImageToDataUrl, extractTextFromFile, isImageFile } from '../lib/fileParser';
 import {
   downloadBlob,
   exportSlidesAsHtml,
@@ -67,6 +67,7 @@ import {
   executeCoworkStep,
   generateCoworkPlan,
   refineCoworkDeliverable,
+  runCoworkFollowUp,
   type CoworkDeliverable,
   type CoworkStep,
 } from '../lib/coworkEngine';
@@ -220,6 +221,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
   const [slideIdx, setSlideIdx] = useState(0);
   const [artifactViewMode, setArtifactViewMode] = useState<'preview' | 'code'>('preview');
   const [refinePrompt, setRefinePrompt] = useState('');
+  const [followUpMode, setFollowUpMode] = useState<'followup' | 'refine'>('followup');
   const [refining, setRefining] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -304,14 +306,29 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
     const added: WorkspaceFile[] = [];
     for (const file of Array.from(files).slice(0, 20)) {
       try {
-        const content = await extractTextFromFile(file);
-        added.push({
-          id: `up-${Date.now()}-${file.name}`,
-          name: file.name,
-          size: file.size,
-          content: content.slice(0, 25000),
-          source: 'upload',
-        });
+        if (isImageFile(file)) {
+          const { dataUrl, mimeType } = await compressImageToDataUrl(file);
+          added.push({
+            id: `up-img-${Date.now()}-${file.name}`,
+            name: file.name,
+            size: file.size,
+            content: `[Image attached visually: ${file.name}]`,
+            source: 'upload',
+            kind: 'image',
+            dataUrl,
+            mimeType,
+          });
+        } else {
+          const content = await extractTextFromFile(file);
+          added.push({
+            id: `up-${Date.now()}-${file.name}`,
+            name: file.name,
+            size: file.size,
+            content: content.slice(0, 25000),
+            source: 'upload',
+            kind: 'text',
+          });
+        }
       } catch {
         // skip unsupported
       }
@@ -436,31 +453,53 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
 
   const handleRefine = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeDeliverable || !refinePrompt.trim() || refining || !chosenModel) return;
+    if (!refinePrompt.trim() || refining || !chosenModel) return;
+    const promptText = refinePrompt.trim();
+    const isRefineAction = followUpMode === 'refine' && Boolean(activeDeliverable);
     setRefining(true);
     setRunError(null);
     const controller = new AbortController();
     abortRef.current = controller;
 
+    const ctx = {
+      model: chosenModel,
+      thinkingEffort,
+      enableWebSearch,
+      profile,
+      memories,
+      sharedProviders,
+      userAiSettings,
+      workspaceFiles,
+      signal: controller.signal,
+    };
+
     try {
-      const updated = await refineCoworkDeliverable({
-        deliverable: activeDeliverable,
-        instruction: refinePrompt.trim(),
-        ctx: {
-          model: chosenModel,
-          thinkingEffort,
-          enableWebSearch,
-          profile,
-          memories,
-          sharedProviders,
-          userAiSettings,
-          workspaceFiles,
-          signal: controller.signal,
-        },
-        onStream: () => {},
-      });
-      const nextDeliverables = deliverables.map((d) => (d.id === updated.id ? updated : d));
-      setDeliverables(nextDeliverables);
+      let nextDeliverables: CoworkDeliverable[];
+      if (isRefineAction && activeDeliverable) {
+        const updated = await refineCoworkDeliverable({
+          deliverable: activeDeliverable,
+          instruction: promptText,
+          ctx,
+          onStream: () => {},
+        });
+        nextDeliverables = deliverables.map((d) => (d.id === updated.id ? updated : d));
+        setDeliverables(nextDeliverables);
+        flashToast(isFa ? 'خروجی با موفقیت ویرایش و ذخیره شد!' : 'Deliverable updated & saved!');
+      } else {
+        const created = await runCoworkFollowUp({
+          question: promptText,
+          deliverables,
+          ctx,
+          onStream: () => {},
+        });
+        nextDeliverables = [...deliverables, created];
+        setDeliverables(nextDeliverables);
+        setActiveDeliverableId(created.id);
+        setSlideIdx(0);
+        setArtifactViewMode('preview');
+        flashToast(isFa ? 'پاسخ سؤال بعدی آماده شد!' : 'Follow-up ready!');
+      }
+
       setRefinePrompt('');
       if (activeSessionId) {
         saveCoworkSession(profile.uid, {
@@ -473,9 +512,8 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
           updatedAt: Date.now(),
         }).catch(() => {});
       }
-      flashToast(isFa ? 'خروجی با موفقیت ویرایش و ذخیره شد!' : 'Deliverable updated & saved!');
     } catch (err) {
-      setRunError(err instanceof Error ? err.message : 'Refinement failed.');
+      setRunError(err instanceof Error ? err.message : 'Follow-up failed.');
     } finally {
       setRefining(false);
       abortRef.current = null;
@@ -814,7 +852,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
                     ref={fileUploadRef}
                     type="file"
                     multiple
-                    accept=".docx,.xlsx,.pptx,.pdf,.txt,.md,.csv,.tsv,.json,.html,.css,.js,.jsx,.ts,.tsx,.py,.sql,.yaml,.yml,.xml"
+                    accept=".jpg,.jpeg,.png,.webp,.gif,.docx,.xlsx,.pptx,.pdf,.txt,.md,.csv,.tsv,.json,.html,.css,.js,.jsx,.ts,.tsx,.py,.sql,.yaml,.yml,.xml"
                     onChange={(e) => {
                       if (e.target.files) handleUploadFiles(e.target.files);
                       e.target.value = '';
@@ -1309,32 +1347,70 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
                 )}
               </div>
 
-              {/* Follow-up Refine Bar */}
-              <form
-                onSubmit={handleRefine}
-                className="shrink-0 px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center gap-2"
-              >
-                <input
-                  type="text"
-                  dir="auto"
-                  value={refinePrompt}
-                  onChange={(e) => setRefinePrompt(e.target.value)}
-                  placeholder={
-                    isFa
-                      ? 'بگو چطور این خروجی رو تغییر بدم (مثلاً: خلاصه‌ترش کن، به فارسی ترجمه کن، یک اسلاید اضافه کن)…'
-                      : 'Ask Cowork to refine this deliverable (e.g., "Make it shorter", "Translate to Persian")…'
-                  }
-                  className="flex-1 px-3.5 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs sm:text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/25"
-                />
-                <button
-                  type="submit"
-                  disabled={refining || !refinePrompt.trim()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
-                >
-                  {refining ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                  {isFa ? 'اعمال تغییر' : 'Refine'}
-                </button>
-              </form>
+              {/* Elevated Follow-up & Refine Bar (comfortable spacing above Dock / Taskbar) */}
+              <div className="shrink-0 px-4 pt-2.5 pb-6 sm:pb-8 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95">
+                <div className="max-w-4xl mx-auto space-y-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setFollowUpMode('followup')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                        followUpMode === 'followup'
+                          ? 'bg-[var(--accent)] text-white'
+                          : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {isFa ? 'سؤال / کار بعدی' : 'Follow-up Prompt'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFollowUpMode('refine')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                        followUpMode === 'refine'
+                          ? 'bg-[var(--accent)] text-white'
+                          : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {isFa ? 'ویرایش همین خروجی' : 'Refine Current'}
+                    </button>
+                  </div>
+                  <form
+                    onSubmit={handleRefine}
+                    className="flex items-center gap-2 p-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] shadow-xs focus-within:ring-2 focus-within:ring-[var(--accent)]/25"
+                  >
+                    <input
+                      type="text"
+                      dir="auto"
+                      value={refinePrompt}
+                      onChange={(e) => setRefinePrompt(e.target.value)}
+                      placeholder={
+                        followUpMode === 'followup'
+                          ? isFa
+                            ? 'سؤال بعدی یا کار جدیدی روی همین پوشه و خروجی‌ها بنویس (مثلاً: از این‌ها جدول اکسل بساز، عکس سوم رو دقیق‌تر تحلیل کن)…'
+                            : 'Ask a follow-up question or request a new deliverable on this folder…'
+                          : isFa
+                            ? 'بگو چطور همین خروجی رو تغییر بدم (مثلاً: خلاصه‌ترش کن، به فارسی ترجمه کن، یک اسلاید اضافه کن)…'
+                            : 'Ask Cowork to refine this deliverable (e.g., "Make it shorter", "Translate to Persian")…'
+                      }
+                      className="flex-1 px-3 py-2 bg-transparent text-xs sm:text-sm text-[var(--text-primary)] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={refining || !refinePrompt.trim()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold disabled:opacity-40 cursor-pointer shrink-0"
+                    >
+                      {refining ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                      {followUpMode === 'followup'
+                        ? isFa
+                          ? 'ارسال'
+                          : 'Send'
+                        : isFa
+                          ? 'اعمال تغییر'
+                          : 'Refine'}
+                    </button>
+                  </form>
+                </div>
+              </div>
             </>
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">

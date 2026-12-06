@@ -1,4 +1,5 @@
 import type {
+  ChatAttachment,
   ModelOption,
   SharedProvidersConfig,
   ThinkingEffort,
@@ -42,18 +43,41 @@ export interface CoworkRunContext {
   signal?: AbortSignal;
 }
 
+function buildImageAttachments(files: WorkspaceFile[]): ChatAttachment[] {
+  return files
+    .filter((f) => f.kind === 'image' && f.dataUrl)
+    .slice(0, 8)
+    .map((f) => ({
+      id: f.id,
+      kind: 'image' as const,
+      name: f.name,
+      mimeType: f.mimeType || 'image/jpeg',
+      size: f.size,
+      dataUrl: f.dataUrl,
+    }));
+}
+
 function buildFilesContext(files: WorkspaceFile[]): string {
   if (files.length === 0) return '';
   const manifest = files.find((f) => f.id.startsWith('dir-manifest-'));
-  const regular = files.filter((f) => !f.id.startsWith('dir-manifest-')).slice(0, 35);
+  const images = files.filter((f) => f.kind === 'image' && f.dataUrl).slice(0, 8);
+  const regular = files
+    .filter((f) => !f.id.startsWith('dir-manifest-') && f.kind !== 'image')
+    .slice(0, 35);
   const perFileBudget = Math.max(2000, Math.min(12000, Math.floor(80000 / Math.max(1, regular.length))));
 
   const sections: string[] = [
     '### Connected Local Folder & Workspace Files (FULL ACCESS GRANTED)',
-    'IMPORTANT: You HAVE direct access to the connected folder tree and extracted file contents below. Always inspect, analyze, and cite exact file paths and real data from these files. NEVER claim you cannot read or access the folder.',
+    'IMPORTANT: You HAVE direct access to the connected folder tree, extracted file contents, AND all attached visual images below. Always inspect, analyze visually, and cite exact file paths and real details from these files and images. NEVER claim you cannot read or see the files/images!',
   ];
   if (manifest) {
     sections.push(`--- ${manifest.name} ---\n${manifest.content.slice(0, 12000)}`);
+  }
+  if (images.length > 0) {
+    sections.push(
+      '### Attached Images (Directly Visible in This Request — in exact attachment order)\n' +
+        images.map((img, i) => `- Image #${i + 1}: ${img.name}`).join('\n')
+    );
   }
   for (const f of regular) {
     sections.push(`--- File: ${f.name} ---\n${f.content.slice(0, perFileBudget)}`);
@@ -96,7 +120,7 @@ User Goal: ${goal}`;
 
   const res = await streamChatCompletion({
     model: ctx.model,
-    messages: [{ role: 'user', content: prompt }],
+    messages: [{ role: 'user', content: prompt, attachments: buildImageAttachments(ctx.workspaceFiles) }],
     thinkingEffort: ctx.thinkingEffort,
     enableWebSearch: ctx.enableWebSearch,
     webSearchMode: ctx.enableWebSearch ? 'on' : 'off',
@@ -241,7 +265,7 @@ ${formatInstruction}`;
 
   const res = await streamChatCompletion({
     model: ctx.model,
-    messages: [{ role: 'user', content: prompt }],
+    messages: [{ role: 'user', content: prompt, attachments: buildImageAttachments(ctx.workspaceFiles) }],
     thinkingEffort: ctx.thinkingEffort,
     enableWebSearch: ctx.enableWebSearch,
     webSearchMode: ctx.enableWebSearch ? 'on' : 'off',
@@ -298,6 +322,8 @@ export async function refineCoworkDeliverable(opts: {
   const prompt = `Update the following ${deliverable.type} titled "${deliverable.title}" according to the user's request.
 User request: ${instruction}
 
+${buildFilesContext(ctx.workspaceFiles)}
+
 ${formatRule}
 
 Current content:
@@ -305,7 +331,7 @@ ${deliverable.content.slice(0, 24000)}`;
 
   const res = await streamChatCompletion({
     model: ctx.model,
-    messages: [{ role: 'user', content: prompt }],
+    messages: [{ role: 'user', content: prompt, attachments: buildImageAttachments(ctx.workspaceFiles) }],
     thinkingEffort: ctx.thinkingEffort,
     enableWebSearch: ctx.enableWebSearch,
     webSearchMode: ctx.enableWebSearch ? 'on' : 'off',
@@ -325,6 +351,81 @@ ${deliverable.content.slice(0, 24000)}`;
       deliverable.type === 'slides'
         ? parseSlidesFromText(cleaned, deliverable.title)
         : undefined,
+    updatedAt: Date.now(),
+  };
+}
+
+/**
+ * Runs a conversational follow-up prompt in Cowork with full awareness of connected folder files,
+ * attached images, and existing deliverables, producing a new deliverable card.
+ */
+export async function runCoworkFollowUp(opts: {
+  question: string;
+  deliverables: CoworkDeliverable[];
+  ctx: CoworkRunContext;
+  onStream: (chunk: string) => void;
+}): Promise<CoworkDeliverable> {
+  const { question, deliverables, ctx, onStream } = opts;
+  const lower = question.toLowerCase();
+
+  let type: DeliverableType = 'doc';
+  let formatInstruction =
+    'Write a clear, thorough, well-structured Markdown response (with headings, bullet points, and tables where helpful).';
+
+  if (/(excel|csv|spreadsheet|جدول|اکسل|شیت)/.test(lower) && !/(word|pdf|slide|اسلاید|ورد)/.test(lower)) {
+    type = 'sheet';
+    formatInstruction =
+      'Return ONLY clean, valid CSV (comma-separated values) with a header row and well-structured data rows. No commentary outside the CSV.';
+  } else if (/(slide|powerpoint|pptx|deck|اسلاید|پاورپوینت|ارائه)/.test(lower)) {
+    type = 'slides';
+    formatInstruction =
+      'Return ONLY a valid JSON array of 5 to 8 slides: [{"title": "...", "subtitle": "...", "bullets": ["..."], "notes": "..."}]';
+  } else if (/(html|widget|dashboard|app|وب|داشبورد|اپ)/.test(lower) && /(build|create|make|بساز|طراحی)/.test(lower)) {
+    type = 'html';
+    formatInstruction =
+      'Return ONLY a complete self-contained HTML document (<!DOCTYPE html>...) with inline CSS/JS and RTL/Vazirmatn support if Persian.';
+  }
+
+  const prevSummary = deliverables
+    .slice(-4)
+    .map((d) => `--- Existing Deliverable (${d.type}): ${d.title} ---\n${d.content.slice(0, 4000)}`)
+    .join('\n\n');
+
+  const prompt = `You are Hearth Cowork continuing an active workspace session with the user.
+
+${buildFilesContext(ctx.workspaceFiles)}
+
+${prevSummary ? `### Previous Deliverables in This Session\n${prevSummary}` : ''}
+
+### User's Follow-up Request
+${question}
+
+### Output Instructions
+Reply in the same language as the user's request (Persian if Persian, English if English).
+${formatInstruction}`;
+
+  const res = await streamChatCompletion({
+    model: ctx.model,
+    messages: [{ role: 'user', content: prompt, attachments: buildImageAttachments(ctx.workspaceFiles) }],
+    thinkingEffort: ctx.thinkingEffort,
+    enableWebSearch: ctx.enableWebSearch,
+    webSearchMode: ctx.enableWebSearch ? 'on' : 'off',
+    profile: ctx.profile,
+    memories: ctx.memories,
+    sharedProviders: ctx.sharedProviders,
+    userAiSettings: ctx.userAiSettings,
+    signal: ctx.signal,
+    onToken: onStream,
+  });
+
+  const cleaned = cleanCodeBlock(res.text);
+  const title = question.slice(0, 56).trim() || 'Follow-up Output';
+  return {
+    id: `del-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    type,
+    title,
+    content: cleaned,
+    slides: type === 'slides' ? parseSlidesFromText(cleaned, title) : undefined,
     updatedAt: Date.now(),
   };
 }
