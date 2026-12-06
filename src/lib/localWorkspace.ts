@@ -8,13 +8,16 @@ export interface WorkspaceFile {
   source: 'folder' | 'upload';
 }
 
+interface DirEntryLike {
+  kind: 'file' | 'directory';
+  name: string;
+  getFile?: () => Promise<File>;
+  values?: () => AsyncIterable<DirEntryLike>;
+}
+
 interface DirHandleLike {
   name: string;
-  values: () => AsyncIterable<{
-    kind: 'file' | 'directory';
-    name: string;
-    getFile?: () => Promise<File>;
-  }>;
+  values: () => AsyncIterable<DirEntryLike>;
   getFileHandle: (
     name: string,
     options?: { create?: boolean }
@@ -30,44 +33,183 @@ export function supportsLocalFolderPicker(): boolean {
   return typeof window !== 'undefined' && 'showDirectoryPicker' in window;
 }
 
-const READABLE_EXT = /\.(txt|md|markdown|csv|json|pdf|html|css|js|ts|tsx|py|xml|yaml|yml)$/i;
+const SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.next',
+  'dist',
+  'build',
+  'out',
+  '__pycache__',
+  '.venv',
+  'venv',
+  '.idea',
+  '.vscode',
+  '.cache',
+  'coverage',
+]);
+
+const READABLE_EXT =
+  /\.(docx|xlsx|pptx|pdf|txt|md|markdown|csv|tsv|json|jsonl|xml|yaml|yml|toml|ini|conf|cfg|env\.example|sql|html|htm|css|scss|less|js|jsx|mjs|cjs|ts|tsx|py|java|kt|swift|go|rs|c|cpp|cc|h|hpp|cs|php|rb|sh|bash|zsh|tex|log|svg|rtf)$/i;
+
+const MAX_READABLE_FILES = 40;
+const MAX_TREE_ENTRIES = 300;
+const MAX_SCAN_DEPTH = 4;
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function buildManifestFile(folderName: string, treeEntries: string[], readableCount: number): WorkspaceFile {
+  const summary = [
+    `Folder: ${folderName}`,
+    `Total items indexed: ${treeEntries.length}${treeEntries.length >= MAX_TREE_ENTRIES ? '+' : ''}`,
+    `Files with full text extracted: ${readableCount}`,
+    '',
+    'Directory listing:',
+    ...treeEntries.map((line) => `- ${line}`),
+  ].join('\n');
+
+  return {
+    id: `dir-manifest-${folderName}`,
+    name: `[Folder Structure: ${folderName}]`,
+    size: summary.length,
+    content: summary,
+    source: 'folder',
+  };
+}
 
 /**
- * Opens a user-selected local folder via the browser File System Access API (Chrome/Edge)
- * and reads up to 15 text/PDF files safely in memory.
+ * Opens a user-selected local folder via the browser File System Access API (Chrome/Edge/Brave/Arc),
+ * recursively scans subfolders (up to depth 4), indexes the full directory tree, and extracts text
+ * from up to 40 Office (.docx/.xlsx/.pptx), PDF, code, and text files.
  */
 export async function pickLocalFolder(): Promise<{
   folderName: string;
   handle: DirHandleLike;
   files: WorkspaceFile[];
+  totalIndexed: number;
 }> {
   const picker = (window as unknown as { showDirectoryPicker: () => Promise<DirHandleLike> })
     .showDirectoryPicker;
   const handle = await picker();
   const files: WorkspaceFile[] = [];
+  const treeEntries: string[] = [];
 
-  for await (const entry of handle.values()) {
-    if (files.length >= 15) break;
-    if (entry.kind !== 'file' || !entry.getFile) continue;
-    if (!READABLE_EXT.test(entry.name)) continue;
+  const scanDir = async (dir: { values?: () => AsyncIterable<DirEntryLike> }, prefix: string, depth: number) => {
+    if (!dir.values || depth > MAX_SCAN_DEPTH) return;
+    for await (const entry of dir.values()) {
+      if (entry.name.startsWith('.') && entry.name !== '.env.example') continue;
 
-    try {
-      const file = await entry.getFile();
-      if (file.size > 8 * 1024 * 1024) continue;
-      const text = await extractTextFromFile(file);
-      files.push({
-        id: `dir-${entry.name}-${file.lastModified}`,
-        name: entry.name,
-        size: file.size,
-        content: text.slice(0, 25000),
-        source: 'folder',
-      });
-    } catch {
-      // Skip unreadable files
+      if (entry.kind === 'directory') {
+        if (SKIP_DIRS.has(entry.name)) continue;
+        const relDir = prefix ? `${prefix}/${entry.name}/` : `${entry.name}/`;
+        if (treeEntries.length < MAX_TREE_ENTRIES) {
+          treeEntries.push(`${relDir} (folder)`);
+        }
+        await scanDir(entry, prefix ? `${prefix}/${entry.name}` : entry.name, depth + 1);
+      } else if (entry.kind === 'file' && entry.getFile) {
+        const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
+        try {
+          const file = await entry.getFile();
+          if (treeEntries.length < MAX_TREE_ENTRIES) {
+            treeEntries.push(`${relPath} (${formatBytes(file.size)})`);
+          }
+          if (
+            files.length < MAX_READABLE_FILES &&
+            READABLE_EXT.test(entry.name) &&
+            file.size > 0 &&
+            file.size <= 12 * 1024 * 1024
+          ) {
+            const text = await extractTextFromFile(file);
+            if (text.trim()) {
+              files.push({
+                id: `dir-${relPath}-${file.lastModified}`,
+                name: relPath,
+                size: file.size,
+                content: text.slice(0, 25000),
+                source: 'folder',
+              });
+            }
+          }
+        } catch {
+          // Keep entry in tree even if unreadable
+          if (treeEntries.length < MAX_TREE_ENTRIES && !treeEntries.some((t) => t.startsWith(relPath))) {
+            treeEntries.push(`${relPath} (unreadable)`);
+          }
+        }
+      }
+    }
+  };
+
+  await scanDir(handle, '', 0);
+
+  const manifest = buildManifestFile(handle.name, treeEntries, files.length);
+  return {
+    folderName: handle.name,
+    handle,
+    files: [manifest, ...files],
+    totalIndexed: treeEntries.length,
+  };
+}
+
+/**
+ * Universal folder reader fallback (Safari, Firefox, mobile) using `<input type="file" webkitdirectory />`.
+ */
+export async function readFolderFromFileList(fileList: FileList): Promise<{
+  folderName: string;
+  files: WorkspaceFile[];
+  totalIndexed: number;
+}> {
+  const rawFiles = Array.from(fileList);
+  const firstRel = (rawFiles[0] as File & { webkitRelativePath?: string })?.webkitRelativePath || '';
+  const folderName = firstRel.split('/')[0] || 'Selected Folder';
+
+  const files: WorkspaceFile[] = [];
+  const treeEntries: string[] = [];
+
+  for (const file of rawFiles) {
+    const relFull = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+    const segments = relFull.split('/');
+    if (segments.some((seg) => SKIP_DIRS.has(seg) || (seg.startsWith('.') && seg !== '.env.example'))) {
+      continue;
+    }
+    const relPath = segments.length > 1 ? segments.slice(1).join('/') : file.name;
+    if (treeEntries.length < MAX_TREE_ENTRIES) {
+      treeEntries.push(`${relPath} (${formatBytes(file.size)})`);
+    }
+
+    if (
+      files.length < MAX_READABLE_FILES &&
+      READABLE_EXT.test(file.name) &&
+      file.size > 0 &&
+      file.size <= 12 * 1024 * 1024
+    ) {
+      try {
+        const text = await extractTextFromFile(file);
+        if (text.trim()) {
+          files.push({
+            id: `dir-${relPath}-${file.lastModified}`,
+            name: relPath,
+            size: file.size,
+            content: text.slice(0, 25000),
+            source: 'folder',
+          });
+        }
+      } catch {
+        // skip unreadable file
+      }
     }
   }
 
-  return { folderName: handle.name, handle, files };
+  const manifest = buildManifestFile(folderName, treeEntries, files.length);
+  return {
+    folderName,
+    files: [manifest, ...files],
+    totalIndexed: treeEntries.length,
+  };
 }
 
 /**

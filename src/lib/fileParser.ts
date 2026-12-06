@@ -95,12 +95,135 @@ export async function parseChatAttachment(file: File): Promise<ChatAttachment> {
   };
 }
 
+function decodeXmlText(xml: string): string {
+  return xml
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+}
+
+async function extractDocxText(buffer: ArrayBuffer): Promise<string> {
+  const JSZip = (await import('jszip')).default;
+  const zip = await JSZip.loadAsync(buffer);
+  const docXml = await zip.file('word/document.xml')?.async('string');
+  if (!docXml) throw new Error('Invalid .docx file.');
+  const paragraphs = docXml.split(/<\/w:p>/i).map((p) => {
+    const runs = Array.from(p.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/gi)).map((m) =>
+      decodeXmlText(m[1])
+    );
+    return runs.join('').trim();
+  });
+  return paragraphs.filter(Boolean).join('\n');
+}
+
+async function extractXlsxText(buffer: ArrayBuffer): Promise<string> {
+  const JSZip = (await import('jszip')).default;
+  const zip = await JSZip.loadAsync(buffer);
+
+  // Load shared strings table if present
+  const sharedStrings: string[] = [];
+  const ssXml = await zip.file('xl/sharedStrings.xml')?.async('string');
+  if (ssXml) {
+    for (const si of ssXml.split(/<\/si>/i)) {
+      const texts = Array.from(si.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/gi)).map((m) =>
+        decodeXmlText(m[1])
+      );
+      if (texts.length > 0) sharedStrings.push(texts.join(''));
+    }
+  }
+
+  const sheetPaths = Object.keys(zip.files)
+    .filter((p) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(p))
+    .sort();
+  if (sheetPaths.length === 0) throw new Error('No worksheets found in .xlsx file.');
+
+  const out: string[] = [];
+  for (let sIdx = 0; sIdx < Math.min(sheetPaths.length, 5); sIdx++) {
+    const xml = await zip.file(sheetPaths[sIdx])?.async('string');
+    if (!xml) continue;
+    const rows: string[] = [];
+    for (const rowMatch of xml.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/gi)) {
+      const cells: string[] = [];
+      for (const cellMatch of rowMatch[1].matchAll(/<c([^>]*)>([\s\S]*?)<\/c>/gi)) {
+        const attrs = cellMatch[1];
+        const inner = cellMatch[2];
+        const typeMatch = /\bt="([^"]+)"/.exec(attrs);
+        const cellType = typeMatch ? typeMatch[1] : '';
+        let val = '';
+        if (cellType === 'inlineStr') {
+          val = Array.from(inner.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/gi))
+            .map((m) => decodeXmlText(m[1]))
+            .join('');
+        } else {
+          const vMatch = /<v[^>]*>([\s\S]*?)<\/v>/i.exec(inner);
+          const raw = vMatch ? decodeXmlText(vMatch[1]) : '';
+          val = cellType === 's' ? sharedStrings[Number(raw)] ?? raw : raw;
+        }
+        cells.push(val.replace(/[\r\n]+/g, ' ').trim());
+      }
+      if (cells.some(Boolean)) {
+        rows.push(cells.join(', '));
+      }
+      if (rows.length >= 250) break;
+    }
+    if (rows.length > 0) {
+      out.push(`[Sheet ${sIdx + 1}]\n${rows.join('\n')}`);
+    }
+  }
+  return out.join('\n\n');
+}
+
+async function extractPptxText(buffer: ArrayBuffer): Promise<string> {
+  const JSZip = (await import('jszip')).default;
+  const zip = await JSZip.loadAsync(buffer);
+  const slidePaths = Object.keys(zip.files)
+    .filter((p) => /^ppt\/slides\/slide\d+\.xml$/i.test(p))
+    .sort((a, b) => {
+      const na = Number(/slide(\d+)\.xml/i.exec(a)?.[1] || 0);
+      const nb = Number(/slide(\d+)\.xml/i.exec(b)?.[1] || 0);
+      return na - nb;
+    });
+  if (slidePaths.length === 0) throw new Error('No slides found in .pptx file.');
+
+  const out: string[] = [];
+  for (let i = 0; i < slidePaths.length; i++) {
+    const xml = await zip.file(slidePaths[i])?.async('string');
+    if (!xml) continue;
+    const texts = Array.from(xml.matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/gi))
+      .map((m) => decodeXmlText(m[1]).trim())
+      .filter(Boolean);
+    if (texts.length > 0) {
+      out.push(`[Slide ${i + 1}]\n${texts.join('\n')}`);
+    }
+  }
+  return out.join('\n\n');
+}
+
 /**
- * Parses uploaded text, markdown, CSV, JSON, or PDF files client-side
- * so users can attach reference context to any Project.
+ * Parses uploaded text, markdown, CSV, JSON, Office (.docx/.xlsx/.pptx), or PDF files client-side
+ * so users can attach reference context to Chat, Projects, and Cowork.
  */
 export async function extractTextFromFile(file: File): Promise<string> {
   const lower = file.name.toLowerCase();
+
+  if (lower.endsWith('.docx')) {
+    const text = await extractDocxText(await file.arrayBuffer());
+    return text.slice(0, MAX_EXTRACTED_CHARS);
+  }
+
+  if (lower.endsWith('.xlsx')) {
+    const text = await extractXlsxText(await file.arrayBuffer());
+    return text.slice(0, MAX_EXTRACTED_CHARS);
+  }
+
+  if (lower.endsWith('.pptx')) {
+    const text = await extractPptxText(await file.arrayBuffer());
+    return text.slice(0, MAX_EXTRACTED_CHARS);
+  }
 
   if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
     const [pdfjsLib, workerMod] = await Promise.all([

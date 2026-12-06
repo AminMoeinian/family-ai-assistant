@@ -44,13 +44,21 @@ export interface CoworkRunContext {
 
 function buildFilesContext(files: WorkspaceFile[]): string {
   if (files.length === 0) return '';
-  return (
-    '### Connected Workspace Files\n' +
-    files
-      .slice(0, 10)
-      .map((f) => `--- File: ${f.name} ---\n${f.content.slice(0, 10000)}`)
-      .join('\n\n')
-  );
+  const manifest = files.find((f) => f.id.startsWith('dir-manifest-'));
+  const regular = files.filter((f) => !f.id.startsWith('dir-manifest-')).slice(0, 35);
+  const perFileBudget = Math.max(2000, Math.min(12000, Math.floor(80000 / Math.max(1, regular.length))));
+
+  const sections: string[] = [
+    '### Connected Local Folder & Workspace Files (FULL ACCESS GRANTED)',
+    'IMPORTANT: You HAVE direct access to the connected folder tree and extracted file contents below. Always inspect, analyze, and cite exact file paths and real data from these files. NEVER claim you cannot read or access the folder.',
+  ];
+  if (manifest) {
+    sections.push(`--- ${manifest.name} ---\n${manifest.content.slice(0, 12000)}`);
+  }
+  for (const f of regular) {
+    sections.push(`--- File: ${f.name} ---\n${f.content.slice(0, perFileBudget)}`);
+  }
+  return sections.join('\n\n');
 }
 
 /**
@@ -91,6 +99,7 @@ User Goal: ${goal}`;
     messages: [{ role: 'user', content: prompt }],
     thinkingEffort: ctx.thinkingEffort,
     enableWebSearch: ctx.enableWebSearch,
+    webSearchMode: ctx.enableWebSearch ? 'on' : 'off',
     profile: ctx.profile,
     memories: ctx.memories,
     sharedProviders: ctx.sharedProviders,
@@ -235,6 +244,7 @@ ${formatInstruction}`;
     messages: [{ role: 'user', content: prompt }],
     thinkingEffort: ctx.thinkingEffort,
     enableWebSearch: ctx.enableWebSearch,
+    webSearchMode: ctx.enableWebSearch ? 'on' : 'off',
     profile: ctx.profile,
     memories: ctx.memories,
     sharedProviders: ctx.sharedProviders,
@@ -298,6 +308,7 @@ ${deliverable.content.slice(0, 24000)}`;
     messages: [{ role: 'user', content: prompt }],
     thinkingEffort: ctx.thinkingEffort,
     enableWebSearch: ctx.enableWebSearch,
+    webSearchMode: ctx.enableWebSearch ? 'on' : 'off',
     profile: ctx.profile,
     memories: ctx.memories,
     sharedProviders: ctx.sharedProviders,

@@ -52,6 +52,7 @@ import {
   downloadBlob,
   exportSlidesAsHtml,
   pickLocalFolder,
+  readFolderFromFileList,
   saveFileToLocalFolder,
   supportsLocalFolderPicker,
   type WorkspaceFile,
@@ -224,6 +225,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
 
   const abortRef = useRef<AbortController | null>(null);
   const fileUploadRef = useRef<HTMLInputElement>(null);
+  const folderFallbackRef = useRef<HTMLInputElement>(null);
 
   const activeDeliverable = useMemo(
     () => deliverables.find((d) => d.id === activeDeliverableId) || deliverables[0] || null,
@@ -242,6 +244,10 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
 
   const handleOpenFolder = async () => {
     if (openingFolder) return;
+    if (!supportsLocalFolderPicker()) {
+      folderFallbackRef.current?.click();
+      return;
+    }
     setOpeningFolder(true);
     try {
       const res = await pickLocalFolder();
@@ -251,10 +257,11 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
         ...prev.filter((f) => f.source !== 'folder'),
         ...res.files,
       ]);
+      const readableCount = Math.max(0, res.files.length - 1);
       flashToast(
         isFa
-          ? `پوشه «${res.folderName}» متصل شد (${res.files.length} فایل)`
-          : `Connected folder "${res.folderName}" (${res.files.length} files)`
+          ? `پوشه «${res.folderName}» خوانده شد (${res.totalIndexed} مورد فهرست، ${readableCount} فایل با متن کامل)`
+          : `Connected "${res.folderName}" (${res.totalIndexed} items indexed, ${readableCount} files read)`
       );
     } catch (err) {
       if (
@@ -269,9 +276,33 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
     }
   };
 
+  const handleFallbackFolderSelected = async (fileList: FileList) => {
+    if (!fileList || fileList.length === 0) return;
+    setOpeningFolder(true);
+    try {
+      const res = await readFolderFromFileList(fileList);
+      setFolderName(res.folderName);
+      folderHandleRef.current = null;
+      setWorkspaceFiles((prev) => [
+        ...prev.filter((f) => f.source !== 'folder'),
+        ...res.files,
+      ]);
+      const readableCount = Math.max(0, res.files.length - 1);
+      flashToast(
+        isFa
+          ? `پوشه «${res.folderName}» خوانده شد (${res.totalIndexed} مورد فهرست، ${readableCount} فایل با متن کامل)`
+          : `Loaded "${res.folderName}" (${res.totalIndexed} items indexed, ${readableCount} files read)`
+      );
+    } catch (err) {
+      setRunError(err instanceof Error ? err.message : 'Failed to read folder.');
+    } finally {
+      setOpeningFolder(false);
+    }
+  };
+
   const handleUploadFiles = async (files: FileList) => {
     const added: WorkspaceFile[] = [];
-    for (const file of Array.from(files).slice(0, 10)) {
+    for (const file of Array.from(files).slice(0, 20)) {
       try {
         const content = await extractTextFromFile(file);
         added.push({
@@ -286,7 +317,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
       }
     }
     if (added.length > 0) {
-      setWorkspaceFiles((prev) => [...prev, ...added].slice(0, 15));
+      setWorkspaceFiles((prev) => [...prev, ...added].slice(0, 45));
       flashToast(
         isFa ? `${added.length} فایل اضافه شد` : `Added ${added.length} file(s) to workspace`
       );
@@ -736,18 +767,41 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
               {/* Local Folder & File Upload Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
-                  {supportsLocalFolderPicker() && (
-                    <button
-                      type="button"
-                      disabled={openingFolder}
-                      onClick={handleOpenFolder}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-canvas)] text-xs font-medium text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
-                      title={isFa ? 'اتصال به یک پوشه واقعی روی کامپیوتر' : 'Connect a local folder from your computer'}
-                    >
+                  <button
+                    type="button"
+                    disabled={openingFolder}
+                    onClick={handleOpenFolder}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-canvas)] text-xs font-medium text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
+                    title={isFa ? 'اتصال و خواندن کامل یک پوشه (و زیرپوشه‌ها) از کامپیوتر' : 'Connect & recursively read a local folder'}
+                  >
+                    {openingFolder ? (
+                      <Loader2 className="w-3.5 h-3.5 text-[var(--accent)] animate-spin" />
+                    ) : (
                       <FolderOpen className="w-3.5 h-3.5 text-[var(--accent)]" />
-                      <span>{folderName ? folderName : isFa ? 'باز کردن پوشه' : 'Local Folder'}</span>
-                    </button>
-                  )}
+                    )}
+                    <span>
+                      {openingFolder
+                        ? isFa
+                          ? 'در حال خواندن پوشه...'
+                          : 'Reading folder...'
+                        : folderName
+                          ? folderName
+                          : isFa
+                            ? 'باز کردن پوشه'
+                            : 'Local Folder'}
+                    </span>
+                  </button>
+                  <input
+                    ref={folderFallbackRef}
+                    type="file"
+                    multiple
+                    {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+                    onChange={(e) => {
+                      if (e.target.files) void handleFallbackFolderSelected(e.target.files);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
                   <button
                     type="button"
                     onClick={() => fileUploadRef.current?.click()}
@@ -760,7 +814,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
                     ref={fileUploadRef}
                     type="file"
                     multiple
-                    accept=".pdf,.txt,.md,.csv,.json,.html,.js,.ts,.py"
+                    accept=".docx,.xlsx,.pptx,.pdf,.txt,.md,.csv,.tsv,.json,.html,.css,.js,.jsx,.ts,.tsx,.py,.sql,.yaml,.yml,.xml"
                     onChange={(e) => {
                       if (e.target.files) handleUploadFiles(e.target.files);
                       e.target.value = '';
