@@ -19,6 +19,7 @@ export function isImageFile(file: File): boolean {
  */
 export async function compressImageToDataUrl(file: File): Promise<{
   dataUrl: string;
+  thumbnailUrl: string;
   mimeType: string;
 }> {
   const objectUrl = URL.createObjectURL(file);
@@ -46,11 +47,23 @@ export async function compressImageToDataUrl(file: File): Promise<{
 
     const mimeType = 'image/jpeg';
     let dataUrl = canvas.toDataURL(mimeType, 0.82);
-    // If still larger than ~350KB base64, compress a bit more
     if (dataUrl.length > 350_000) {
       dataUrl = canvas.toDataURL(mimeType, 0.65);
     }
-    return { dataUrl, mimeType };
+
+    // Generate tiny ~5KB thumbnail for ultra-lean Firestore storage
+    const thumbScale = Math.min(1, 220 / Math.max(width, height));
+    const tCanvas = document.createElement('canvas');
+    tCanvas.width = Math.max(1, Math.round(width * thumbScale));
+    tCanvas.height = Math.max(1, Math.round(height * thumbScale));
+    const tCtx = tCanvas.getContext('2d');
+    let thumbnailUrl = dataUrl;
+    if (tCtx) {
+      tCtx.drawImage(img, 0, 0, tCanvas.width, tCanvas.height);
+      thumbnailUrl = tCanvas.toDataURL('image/jpeg', 0.6);
+    }
+
+    return { dataUrl, thumbnailUrl, mimeType };
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
@@ -63,7 +76,7 @@ export async function parseChatAttachment(file: File): Promise<ChatAttachment> {
   const id = `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 
   if (isImageFile(file)) {
-    const { dataUrl, mimeType } = await compressImageToDataUrl(file);
+    const { dataUrl, thumbnailUrl, mimeType } = await compressImageToDataUrl(file);
     return {
       id,
       kind: 'image',
@@ -71,6 +84,7 @@ export async function parseChatAttachment(file: File): Promise<ChatAttachment> {
       mimeType,
       size: file.size,
       dataUrl,
+      thumbnailUrl,
     };
   }
 

@@ -40,6 +40,7 @@ import { ModelSelector } from './ModelSelector';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { useI18n } from '../i18n';
 import { parseChatAttachment } from '../lib/fileParser';
+import { downloadAttachmentFromDrive } from '../lib/api';
 
 interface ChatViewProps {
   profile: UserProfile;
@@ -611,16 +612,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           {msg.attachments && msg.attachments.length > 0 && (
                             <div className="flex flex-wrap gap-2">
                               {msg.attachments.map((att) =>
-                                att.kind === 'image' && att.dataUrl ? (
+                                att.kind === 'image' && (att.dataUrl || att.thumbnailUrl) ? (
                                   <button
                                     key={att.id}
                                     type="button"
-                                    onClick={() => setLightboxImage(att.dataUrl!)}
+                                    onClick={async () => {
+                                      const preview = att.dataUrl || att.thumbnailUrl!;
+                                      setLightboxImage(preview);
+                                      if (!att.dataUrl && att.driveFileId) {
+                                        const full = await downloadAttachmentFromDrive(att.driveFileId);
+                                        if (full) setLightboxImage(full);
+                                      }
+                                    }}
                                     className="block rounded-xl overflow-hidden border border-[var(--border-subtle)] hover:opacity-90 transition-opacity cursor-pointer"
                                     title={att.name}
                                   >
                                     <img
-                                      src={att.dataUrl}
+                                      src={att.dataUrl || att.thumbnailUrl}
                                       alt={att.name}
                                       className="max-h-44 max-w-[220px] object-cover"
                                     />

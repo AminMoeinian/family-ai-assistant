@@ -71,8 +71,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     url: string;
     ok: boolean;
     providers: Partial<Record<ProviderId, boolean>>;
+    driveConnected?: boolean;
     error?: string;
-  }>({ loading: false, configured: false, url: '', ok: false, providers: {} });
+  }>({ loading: false, configured: false, url: '', ok: false, providers: {}, driveConnected: false });
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const refreshProxyStatus = async () => {
@@ -800,9 +801,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <code className="font-mono-code">VITE_PROXY_BASE_URL</code>.
                     </span>
                   ) : proxyStatus.ok ? (
-                    <span className="text-emerald-700 dark:text-emerald-400 font-medium">
-                      Connected to <code className="font-mono-code">{proxyStatus.url}</code>
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                        Connected to <code className="font-mono-code">{proxyStatus.url}</code>
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                          proxyStatus.driveConnected
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                            : 'bg-stone-500/15 text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {proxyStatus.driveConnected
+                          ? 'Google Drive (AI Storge) Connected'
+                          : 'Google Drive Bridge: Optional'}
+                      </span>
+                    </div>
                   ) : (
                     <span className="text-red-600 dark:text-red-400 font-medium">
                       Proxy unreachable ({proxyStatus.error || 'check URL'})

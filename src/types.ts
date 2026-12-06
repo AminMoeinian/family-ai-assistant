@@ -118,8 +118,12 @@ export interface ChatAttachment {
   name: string;
   mimeType: string;
   size: number;
-  /** Base64 data URL (compressed JPEG/WebP) for image attachments */
+  /** Full compressed image data URL (kept in memory for AI vision; backed up to Google Drive) */
   dataUrl?: string;
+  /** Tiny ~5KB thumbnail stored safely in Firestore to save 95%+ storage quota */
+  thumbnailUrl?: string;
+  /** Google Drive file ID inside your 2 TB AI Storge folder */
+  driveFileId?: string;
   /** Extracted text content for PDF / text / code attachments */
   extractedText?: string;
 }

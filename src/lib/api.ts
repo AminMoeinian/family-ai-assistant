@@ -49,23 +49,29 @@ export async function fetchProxyStatus(): Promise<{
   url: string;
   ok: boolean;
   providers: Partial<Record<ProviderId, boolean>>;
+  driveConnected?: boolean;
   error?: string;
 }> {
   const url = getProxyBaseUrl();
   if (!url) {
-    return { configured: false, url: '', ok: false, providers: {} };
+    return { configured: false, url: '', ok: false, providers: {}, driveConnected: false };
   }
   try {
     const res = await fetch(`${url}/status`);
     if (!res.ok) {
       return { configured: true, url, ok: false, providers: {}, error: `HTTP ${res.status}` };
     }
-    const data = (await res.json()) as { ok?: boolean; providers?: Partial<Record<ProviderId, boolean>> };
+    const data = (await res.json()) as {
+      ok?: boolean;
+      providers?: Partial<Record<ProviderId, boolean>>;
+      driveConnected?: boolean;
+    };
     return {
       configured: true,
       url,
       ok: Boolean(data.ok),
       providers: data.providers || {},
+      driveConnected: Boolean(data.driveConnected),
     };
   } catch (err) {
     return {
@@ -75,6 +81,81 @@ export async function fetchProxyStatus(): Promise<{
       providers: {},
       error: err instanceof Error ? err.message : 'Unable to reach proxy.',
     };
+  }
+}
+
+/**
+ * Uploads an image or extracted document to the Admin's 2 TB Google Drive folder (`AI Storge`)
+ * through the authenticated Cloudflare Worker bridge. Returns null silently if Drive isn't linked yet.
+ */
+export async function uploadAttachmentToDrive(att: ChatAttachment): Promise<string | null> {
+  const proxyUrl = getProxyBaseUrl();
+  const user = auth?.currentUser;
+  if (!proxyUrl || !user) return null;
+
+  let base64 = '';
+  let mimeType = att.mimeType || 'application/octet-stream';
+  if (att.kind === 'image' && att.dataUrl) {
+    const m = /^data:([^;]+);base64,(.+)$/.exec(att.dataUrl);
+    if (!m) return null;
+    mimeType = m[1];
+    base64 = m[2];
+  } else if (att.kind === 'file' && att.extractedText) {
+    const bytes = new TextEncoder().encode(att.extractedText);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    base64 = btoa(bin);
+    mimeType = 'text/plain;charset=utf-8';
+  } else {
+    return null;
+  }
+
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch(`${proxyUrl}/drive/upload`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        fileName: att.name,
+        mimeType,
+        base64,
+      }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { ok?: boolean; fileId?: string };
+    return data.ok && data.fileId ? data.fileId : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Downloads a full-resolution image or file back from the 2 TB Google Drive folder via the Worker.
+ */
+export async function downloadAttachmentFromDrive(fileId: string): Promise<string | null> {
+  const proxyUrl = getProxyBaseUrl();
+  const user = auth?.currentUser;
+  if (!proxyUrl || !user || !fileId) return null;
+
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch(`${proxyUrl}/drive/download`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ fileId }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { ok?: boolean; mimeType?: string; base64?: string };
+    if (!data.ok || !data.base64) return null;
+    return `data:${data.mimeType || 'image/jpeg'};base64,${data.base64}`;
+  } catch {
+    return null;
   }
 }
 

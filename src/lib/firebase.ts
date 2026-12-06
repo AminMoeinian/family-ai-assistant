@@ -497,14 +497,23 @@ export async function addChatMessage(
       content: msg.content.slice(0, 100000),
       ...(msg.attachments && msg.attachments.length > 0
         ? {
+            // Ultra-lean Firestore persistence (~95% smaller!): store only tiny ~5KB thumbnail
+            // + Google Drive file ID instead of 200KB base64 images or 30KB raw PDF dumps.
             attachments: msg.attachments.slice(0, 5).map((a) => ({
               id: a.id,
               kind: a.kind,
               name: a.name.slice(0, 160),
               mimeType: a.mimeType.slice(0, 80),
               size: a.size,
-              ...(a.dataUrl ? { dataUrl: a.dataUrl } : {}),
-              ...(a.extractedText ? { extractedText: a.extractedText.slice(0, 25000) } : {}),
+              ...(a.driveFileId ? { driveFileId: a.driveFileId } : {}),
+              ...(a.thumbnailUrl
+                ? { thumbnailUrl: a.thumbnailUrl }
+                : a.dataUrl && a.dataUrl.length <= 20000
+                  ? { thumbnailUrl: a.dataUrl }
+                  : {}),
+              ...(a.extractedText
+                ? { extractedText: a.extractedText.slice(0, 2000) }
+                : {}),
             })),
           }
         : {}),

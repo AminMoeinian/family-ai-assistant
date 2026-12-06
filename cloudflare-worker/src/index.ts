@@ -25,6 +25,9 @@ export interface Env {
   COHERE_API_KEY?: string;
   OPENAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
+  // Optional Google Drive Storage Bridge (stores full images/files in your 2 TB Google Drive!)
+  DRIVE_BRIDGE_URL?: string;
+  DRIVE_BRIDGE_SECRET?: string;
 }
 
 type ProviderId =
@@ -95,11 +98,13 @@ const FREE_FAILOVER_CHAIN: Array<{ provider: ProviderId; modelId: string }> = [
 
 /**
  * Smart Auto-Router: picks the optimal ordered candidate list based on prompt intent,
- * image attachments, and requested thinking effort.
+ * image attachments, web search requirement, and thinking effort — while load-balancing
+ * quick tasks to preserve flagship Gemini Hydrogen quota.
  */
 function pickAutoCandidates(
   messages: ChatTurn[],
   effort: ThinkingEffort,
+  enableWebSearch: boolean,
   env: Env
 ): Array<{ provider: ProviderId; modelId: string }> {
   const lastUser = [...messages].reverse().find((m) => m.role === 'user');
@@ -120,7 +125,14 @@ function pickAutoCandidates(
 
   let ranked: Array<{ provider: ProviderId; modelId: string }>;
 
-  if (hasImage) {
+  if (enableWebSearch) {
+    // Only Gemini supports built-in Google Search grounding
+    ranked = [
+      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+      { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
+    ];
+  } else if (hasImage) {
     ranked = [
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
@@ -143,17 +155,26 @@ function pickAutoCandidates(
       { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
     ];
   } else if (effort === 'low' || text.length < 90) {
-    ranked = [
-      { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
-      { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
-      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
-      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-    ];
+    // Rotate quick tasks between Gemini Flash-Lite and Groq Qwen 3.8 to double effective free throughput!
+    const useGroqFirst = Date.now() % 2 === 0;
+    ranked = useGroqFirst
+      ? [
+          { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
+          { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
+          { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+          { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+        ]
+      : [
+          { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
+          { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
+          { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+          { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+        ];
   } else {
     ranked = [
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
-      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
       { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
+      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
       { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
     ];
   }
@@ -162,7 +183,7 @@ function pickAutoCandidates(
   const seen = new Set<string>();
   return combined.filter((c) => {
     const key = `${c.provider}:${c.modelId}`;
-    if (seen.has(key) || !getSecretKey(env, c.provider)) return false;
+    if (seen.has(key) || getSecretKeys(env, c.provider).length === 0) return false;
     seen.add(key);
     return true;
   });
@@ -347,7 +368,11 @@ async function fetchApprovedMember(
 // Secret Lookup & Provider Streaming
 // =============================================================================
 
-function getSecretKey(env: Env, provider: ProviderId): string {
+/**
+ * Multi-Key Pool: supports either a single API key OR comma-separated keys (key1,key2,key3)
+ * with round-robin starting offset and automatic next-key failover on 429/402/5xx!
+ */
+function getSecretKeys(env: Env, provider: ProviderId): string[] {
   const map: Partial<Record<ProviderId, string | undefined>> = {
     gemini: env.GEMINI_API_KEY,
     groq: env.GROQ_API_KEY,
@@ -360,9 +385,20 @@ function getSecretKey(env: Env, provider: ProviderId): string {
     openai: env.OPENAI_API_KEY,
     anthropic: env.ANTHROPIC_API_KEY,
   };
-  const v = (map[provider] || '').trim();
-  if (!v || v.toLowerCase() === 'none' || v.toLowerCase() === 'disabled') return '';
-  return v;
+  const raw = (map[provider] || '').trim();
+  if (!raw || raw.toLowerCase() === 'none' || raw.toLowerCase() === 'disabled') return [];
+  const keys = raw
+    .split(',')
+    .map((k) => k.trim())
+    .filter((k) => k && k.toLowerCase() !== 'none' && k.toLowerCase() !== 'disabled');
+  if (keys.length <= 1) return keys;
+  // Rotate starting key across requests for balanced quota usage
+  const start = Math.floor(Date.now() / 1000) % keys.length;
+  return [...keys.slice(start), ...keys.slice(0, start)];
+}
+
+function getSecretKey(env: Env, provider: ProviderId): string {
+  return getSecretKeys(env, provider)[0] || '';
 }
 
 function getConfiguredProviders(env: Env): Partial<Record<ProviderId, boolean>> {
@@ -705,10 +741,50 @@ export default {
         {
           ok: true,
           providers: getConfiguredProviders(env),
+          driveConnected: Boolean(env.DRIVE_BRIDGE_URL && env.DRIVE_BRIDGE_SECRET),
         },
         200,
         cors
       );
+    }
+
+    // 1b. Authenticated Google Drive Storage Proxy (`POST /drive/upload` & `POST /drive/download`)
+    if ((url.pathname === '/drive/upload' || url.pathname === '/drive/download') && req.method === 'POST') {
+      if (!env.DRIVE_BRIDGE_URL || !env.DRIVE_BRIDGE_SECRET) {
+        return jsonResponse({ error: 'Google Drive bridge not configured yet.' }, 503, cors);
+      }
+      const authHeader = req.headers.get('Authorization') || '';
+      if (!authHeader.startsWith('Bearer ')) {
+        return jsonResponse({ error: 'Missing Authorization Bearer token.' }, 401, cors);
+      }
+      const idToken = authHeader.slice(7).trim();
+      let verified: { uid: string; email: string };
+      try {
+        verified = await verifyFirebaseIdToken(idToken, env.FIREBASE_PROJECT_ID);
+      } catch {
+        return jsonResponse({ error: 'Invalid auth token.' }, 401, cors);
+      }
+      const member = await fetchApprovedMember(env.FIREBASE_PROJECT_ID, verified.uid, idToken);
+      if (!member || member.status !== 'approved') {
+        return jsonResponse({ error: 'Account not approved.' }, 403, cors);
+      }
+
+      const payload = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const bridgeRes = await fetch(env.DRIVE_BRIDGE_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          action: url.pathname === '/drive/upload' ? 'upload' : 'download',
+          uid: verified.uid,
+          secret: env.DRIVE_BRIDGE_SECRET,
+        }),
+      });
+      const data = (await bridgeRes.json().catch(() => ({ ok: false, error: 'Invalid Drive response' }))) as Record<
+        string,
+        unknown
+      >;
+      return jsonResponse(data, data.ok ? 200 : 502, cors);
     }
 
     // 2. Live model discovery across all configured providers (returns ONLY model IDs, NEVER keys!)
@@ -798,14 +874,14 @@ export default {
 
     const isAuto = body.provider === 'auto' || body.modelId === 'auto';
     const candidates: Array<{ provider: ProviderId; modelId: string }> = isAuto
-      ? pickAutoCandidates(body.messages, effort, env)
+      ? pickAutoCandidates(body.messages, effort, Boolean(body.enableWebSearch), env)
       : [{ provider: body.provider, modelId: body.modelId }];
 
     if (!isAuto && body.supportsFailover !== false) {
       for (const fb of FREE_FAILOVER_CHAIN) {
         if (
           (fb.provider !== body.provider || fb.modelId !== body.modelId) &&
-          getSecretKey(env, fb.provider)
+          getSecretKeys(env, fb.provider).length > 0
         ) {
           candidates.push(fb);
         }
@@ -814,45 +890,47 @@ export default {
 
     let lastError = 'No API key is configured on the secure proxy for this provider yet.';
     for (const c of candidates) {
-      const apiKey = getSecretKey(env, c.provider);
-      if (!apiKey) continue;
+      const apiKeys = getSecretKeys(env, c.provider);
+      if (apiKeys.length === 0) continue;
 
-      const upstream = await openUpstreamStream({
-        provider: c.provider,
-        modelId: c.modelId,
-        apiKey,
-        systemPrompt: (body.systemPrompt || '').slice(0, 40000),
-        messages: body.messages,
-        thinkingEffort: effort,
-        enableWebSearch: Boolean(body.enableWebSearch),
-        origin: req.headers.get('Origin') || '',
-      });
+      for (const apiKey of apiKeys) {
+        const upstream = await openUpstreamStream({
+          provider: c.provider,
+          modelId: c.modelId,
+          apiKey,
+          systemPrompt: (body.systemPrompt || '').slice(0, 40000),
+          messages: body.messages,
+          thinkingEffort: effort,
+          enableWebSearch: Boolean(body.enableWebSearch),
+          origin: req.headers.get('Origin') || '',
+        });
 
-      if (upstream.ok && upstream.body) {
-        return new Response(
-          normalizeSseStream(upstream, c.provider, { provider: c.provider, modelId: c.modelId }),
-          {
-            status: 200,
-            headers: {
-              'Content-Type': 'text/event-stream; charset=utf-8',
-              'Cache-Control': 'no-cache, no-transform',
-              ...cors,
-            },
-          }
-        );
-      }
+        if (upstream.ok && upstream.body) {
+          return new Response(
+            normalizeSseStream(upstream, c.provider, { provider: c.provider, modelId: c.modelId }),
+            {
+              status: 200,
+              headers: {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-cache, no-transform',
+                ...cors,
+              },
+            }
+          );
+        }
 
-      const errText = await upstream.text().catch(() => '');
-      lastError = errText.slice(0, 240) || `Provider ${c.provider} returned HTTP ${upstream.status}`;
-      const retryable =
-        upstream.status === 402 ||
-        upstream.status === 403 ||
-        upstream.status === 404 ||
-        upstream.status === 429 ||
-        upstream.status >= 500 ||
-        errText.includes('model_not_found');
-      if (!retryable) {
-        return jsonResponse({ error: lastError }, upstream.status, cors);
+        const errText = await upstream.text().catch(() => '');
+        lastError = errText.slice(0, 240) || `Provider ${c.provider} returned HTTP ${upstream.status}`;
+        const retryable =
+          upstream.status === 402 ||
+          upstream.status === 403 ||
+          upstream.status === 404 ||
+          upstream.status === 429 ||
+          upstream.status >= 500 ||
+          errText.includes('model_not_found');
+        if (!retryable) {
+          return jsonResponse({ error: lastError }, upstream.status, cors);
+        }
       }
     }
 

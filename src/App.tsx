@@ -38,7 +38,11 @@ import {
   subscribeUserUsageLogs,
   updateChatThread,
 } from './lib/firebase';
-import { streamChatCompletion, triggerMemoryExtraction } from './lib/api';
+import {
+  streamChatCompletion,
+  triggerMemoryExtraction,
+  uploadAttachmentToDrive,
+} from './lib/api';
 import { DEFAULT_MODELS } from './lib/defaultModels';
 import { AuthView } from './components/AuthView';
 import { PendingApprovalView } from './components/PendingApprovalView';
@@ -396,11 +400,22 @@ export const App: React.FC = () => {
       pushHashRoute(`/chat/${encodeURIComponent(chatId)}`);
     }
 
+    // Back up full-res images & files to Admin's 2 TB Google Drive (`AI Storge`) if connected
+    const enrichedAttachments: ChatAttachment[] =
+      attachments.length > 0
+        ? await Promise.all(
+            attachments.map(async (att) => {
+              const driveFileId = await uploadAttachmentToDrive(att);
+              return driveFileId ? { ...att, driveFileId } : att;
+            })
+          )
+        : [];
+
     const now = Date.now();
     await addChatMessage(authUser.uid, chatId, {
       role: 'user',
       content: content.trim(),
-      attachments: attachments.length > 0 ? attachments : undefined,
+      attachments: enrichedAttachments.length > 0 ? enrichedAttachments : undefined,
       createdAt: now,
     });
 
@@ -415,7 +430,7 @@ export const App: React.FC = () => {
         content: m.content,
         attachments: m.attachments,
       })),
-      { role: 'user' as const, content: content.trim(), attachments },
+      { role: 'user' as const, content: content.trim(), attachments: enrichedAttachments },
     ];
 
     await runAssistantStream(chatId, projectId, history, displayText);
