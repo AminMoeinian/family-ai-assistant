@@ -20,18 +20,27 @@ export interface Env {
   CEREBRAS_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
   MISTRAL_API_KEY?: string;
+  NVIDIA_API_KEY?: string;
+  HUGGINGFACE_API_KEY?: string;
+  COHERE_API_KEY?: string;
   OPENAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
 }
 
 type ProviderId =
+  | 'auto'
   | 'gemini'
   | 'groq'
   | 'cerebras'
   | 'openrouter'
   | 'mistral'
+  | 'nvidia'
+  | 'huggingface'
+  | 'cohere'
   | 'openai'
   | 'anthropic';
+
+type ThinkingEffort = 'low' | 'medium' | 'high';
 
 interface ChatAttachment {
   kind: 'image' | 'file';
@@ -68,6 +77,9 @@ const OPENAI_ENDPOINTS: Partial<Record<ProviderId, string>> = {
   cerebras: 'https://api.cerebras.ai/v1/chat/completions',
   openrouter: 'https://openrouter.ai/api/v1/chat/completions',
   mistral: 'https://api.mistral.ai/v1/chat/completions',
+  nvidia: 'https://integrate.api.nvidia.com/v1/chat/completions',
+  huggingface: 'https://router.huggingface.co/v1/chat/completions',
+  cohere: 'https://api.cohere.ai/compatibility/v1/chat/completions',
   openai: 'https://api.openai.com/v1/chat/completions',
 };
 
@@ -79,7 +91,87 @@ const FREE_FAILOVER_CHAIN: Array<{ provider: ProviderId; modelId: string }> = [
   { provider: 'cerebras', modelId: 'llama-3.3-70b' },
   { provider: 'openrouter', modelId: 'meta-llama/llama-3.3-70b-instruct:free' },
   { provider: 'mistral', modelId: 'mistral-small-latest' },
+  { provider: 'nvidia', modelId: 'meta/llama-3.3-70b-instruct' },
+  { provider: 'huggingface', modelId: 'Qwen/Qwen2.5-72B-Instruct' },
+  { provider: 'cohere', modelId: 'command-a-03-2025' },
 ];
+
+/**
+ * Smart Auto-Router: picks the optimal ordered candidate list based on prompt intent,
+ * image attachments, and requested thinking effort.
+ */
+function pickAutoCandidates(
+  messages: ChatTurn[],
+  effort: ThinkingEffort,
+  env: Env
+): Array<{ provider: ProviderId; modelId: string }> {
+  const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+  const text = (lastUser?.content || '').toLowerCase();
+  const hasImage = (lastUser?.attachments || []).some((a) => a.kind === 'image' && a.dataUrl);
+  const hasFile = (lastUser?.attachments || []).some((a) => a.kind === 'file');
+
+  const isCodingOrMath =
+    text.includes('```') ||
+    /\b(code|bug|error|typescript|python|react|sql|algorithm|math|prove|calculate|debug|function)\b/.test(
+      text
+    ) ||
+    /(کد|برنامه|ارور|خطا|ریاضی|اثبات|تحلیل|الگوریتم|پایتون|مقایسه)/.test(text);
+
+  const isWritingOrTranslate =
+    /\b(write|email|letter|translate|essay|story|poem|summarize|rewrite)\b/.test(text) ||
+    /(ترجمه|ایمیل|نامه|خلاصه|داستان|شعر|متن|بازنویسی)/.test(text);
+
+  let ranked: Array<{ provider: ProviderId; modelId: string }>;
+
+  if (hasImage) {
+    ranked = [
+      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+      { provider: 'openai', modelId: 'gpt-4o' },
+      { provider: 'anthropic', modelId: 'claude-sonnet-4-5' },
+    ];
+  } else if (effort === 'high' || isCodingOrMath || hasFile || text.length > 400) {
+    ranked = [
+      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+      { provider: 'openrouter', modelId: 'deepseek/deepseek-r1:free' },
+      { provider: 'nvidia', modelId: 'meta/llama-3.3-70b-instruct' },
+      { provider: 'huggingface', modelId: 'Qwen/Qwen2.5-72B-Instruct' },
+      { provider: 'groq', modelId: 'llama-3.3-70b-versatile' },
+      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+    ];
+  } else if (isWritingOrTranslate) {
+    ranked = [
+      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+      { provider: 'mistral', modelId: 'mistral-small-latest' },
+      { provider: 'cohere', modelId: 'command-a-03-2025' },
+      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+    ];
+  } else if (effort === 'low' || text.length < 90) {
+    ranked = [
+      { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
+      { provider: 'groq', modelId: 'llama-3.3-70b-versatile' },
+      { provider: 'cerebras', modelId: 'llama-3.3-70b' },
+      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+    ];
+  } else {
+    ranked = [
+      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+      { provider: 'groq', modelId: 'llama-3.3-70b-versatile' },
+      { provider: 'cerebras', modelId: 'llama-3.3-70b' },
+    ];
+  }
+
+  const combined = [...ranked, ...FREE_FAILOVER_CHAIN];
+  const seen = new Set<string>();
+  return combined.filter((c) => {
+    const key = `${c.provider}:${c.modelId}`;
+    if (seen.has(key) || !getSecretKey(env, c.provider)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 const DEPRECATED_GEMINI: Record<string, string> = {
   'gemini-2.5-flash': 'gemini-4-hydrogen',
@@ -260,12 +352,15 @@ async function fetchApprovedMember(
 // =============================================================================
 
 function getSecretKey(env: Env, provider: ProviderId): string {
-  const map: Record<ProviderId, string | undefined> = {
+  const map: Partial<Record<ProviderId, string | undefined>> = {
     gemini: env.GEMINI_API_KEY,
     groq: env.GROQ_API_KEY,
     cerebras: env.CEREBRAS_API_KEY,
     openrouter: env.OPENROUTER_API_KEY,
     mistral: env.MISTRAL_API_KEY,
+    nvidia: env.NVIDIA_API_KEY,
+    huggingface: env.HUGGINGFACE_API_KEY,
+    cohere: env.COHERE_API_KEY,
     openai: env.OPENAI_API_KEY,
     anthropic: env.ANTHROPIC_API_KEY,
   };
@@ -274,17 +369,20 @@ function getSecretKey(env: Env, provider: ProviderId): string {
   return v;
 }
 
-function getConfiguredProviders(env: Env): Record<ProviderId, boolean> {
+function getConfiguredProviders(env: Env): Partial<Record<ProviderId, boolean>> {
   const providers: ProviderId[] = [
     'gemini',
     'groq',
     'cerebras',
     'openrouter',
     'mistral',
+    'nvidia',
+    'huggingface',
+    'cohere',
     'openai',
     'anthropic',
   ];
-  const result = {} as Record<ProviderId, boolean>;
+  const result: Partial<Record<ProviderId, boolean>> = {};
   for (const p of providers) result[p] = Boolean(getSecretKey(env, p));
   return result;
 }
@@ -295,18 +393,32 @@ async function openUpstreamStream(opts: {
   apiKey: string;
   systemPrompt: string;
   messages: ChatTurn[];
+  thinkingEffort: ThinkingEffort;
   origin: string;
 }): Promise<Response> {
+  const effortDirective =
+    opts.thinkingEffort === 'low'
+      ? '\n\n[Response style: Be concise, fast, and direct.]'
+      : opts.thinkingEffort === 'high'
+        ? '\n\n[Response style: Think deeply, reason step-by-step, verify edge cases, and give a thorough, well-structured answer.]'
+        : '';
+  const finalSystemPrompt = `${opts.systemPrompt}${effortDirective}`;
+
   if (opts.provider === 'gemini') {
     const model = DEPRECATED_GEMINI[opts.modelId] || opts.modelId;
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model
     )}:streamGenerateContent?alt=sse&key=${encodeURIComponent(opts.apiKey)}`;
+    const thinkingBudget =
+      opts.thinkingEffort === 'low' ? 0 : opts.thinkingEffort === 'high' ? 8192 : 2048;
     return fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: opts.systemPrompt }] },
+        systemInstruction: { parts: [{ text: finalSystemPrompt }] },
+        generationConfig: {
+          thinkingConfig: { thinkingBudget },
+        },
         contents: opts.messages.slice(-30).map((m) => {
           const parts: Array<Record<string, unknown>> = [];
           for (const att of m.attachments || []) {
@@ -342,9 +454,9 @@ async function openUpstreamStream(opts: {
       },
       body: JSON.stringify({
         model: opts.modelId,
-        max_tokens: 4096,
+        max_tokens: opts.thinkingEffort === 'high' ? 8192 : 4096,
         stream: true,
-        system: opts.systemPrompt,
+        system: finalSystemPrompt,
         messages: opts.messages.slice(-30).map((m) => {
           const images = (m.attachments || []).filter((a) => a.kind === 'image' && a.dataUrl);
           const text = buildTextWithFiles(m);
@@ -388,7 +500,7 @@ async function openUpstreamStream(opts: {
       stream: true,
       stream_options: { include_usage: true },
       messages: [
-        { role: 'system', content: opts.systemPrompt },
+        { role: 'system', content: finalSystemPrompt },
         ...opts.messages.slice(-30).map((m) => {
           const images = (m.attachments || []).filter((a) => a.kind === 'image' && a.dataUrl);
           const text = buildTextWithFiles(m);
@@ -409,7 +521,11 @@ async function openUpstreamStream(opts: {
   });
 }
 
-function normalizeSseStream(upstream: Response, provider: ProviderId): ReadableStream {
+function normalizeSseStream(
+  upstream: Response,
+  provider: ProviderId,
+  routedMeta?: { provider: ProviderId; modelId: string }
+): ReadableStream {
   const reader = upstream.body!.getReader();
   const decoder = new TextDecoder('utf-8');
   const encoder = new TextEncoder();
@@ -417,9 +533,16 @@ function normalizeSseStream(upstream: Response, provider: ProviderId): ReadableS
   let inputTokens = 0;
   let outputTokens = 0;
   let totalTokens = 0;
+  let sentRouted = false;
 
   return new ReadableStream({
     async pull(controller) {
+      if (routedMeta && !sentRouted) {
+        sentRouted = true;
+        controller.enqueue(
+          encoder.encode(`data: ${JSON.stringify({ routed: routedMeta })}\n\n`)
+        );
+      }
       while (true) {
         const { value, done } = await reader.read();
         if (done) {
@@ -571,6 +694,7 @@ export default {
       modelId?: string;
       systemPrompt?: string;
       messages?: ChatTurn[];
+      thinkingEffort?: ThinkingEffort;
       supportsFailover?: boolean;
     } | null;
 
@@ -578,10 +702,17 @@ export default {
       return jsonResponse({ error: 'Invalid chat request payload.' }, 400, cors);
     }
 
-    const candidates: Array<{ provider: ProviderId; modelId: string }> = [
-      { provider: body.provider, modelId: body.modelId },
-    ];
-    if (body.supportsFailover !== false) {
+    const effort: ThinkingEffort =
+      body.thinkingEffort === 'low' || body.thinkingEffort === 'high'
+        ? body.thinkingEffort
+        : 'medium';
+
+    const isAuto = body.provider === 'auto' || body.modelId === 'auto';
+    const candidates: Array<{ provider: ProviderId; modelId: string }> = isAuto
+      ? pickAutoCandidates(body.messages, effort, env)
+      : [{ provider: body.provider, modelId: body.modelId }];
+
+    if (!isAuto && body.supportsFailover !== false) {
       for (const fb of FREE_FAILOVER_CHAIN) {
         if (
           (fb.provider !== body.provider || fb.modelId !== body.modelId) &&
@@ -603,18 +734,22 @@ export default {
         apiKey,
         systemPrompt: (body.systemPrompt || '').slice(0, 40000),
         messages: body.messages,
+        thinkingEffort: effort,
         origin: req.headers.get('Origin') || '',
       });
 
       if (upstream.ok && upstream.body) {
-        return new Response(normalizeSseStream(upstream, c.provider), {
-          status: 200,
-          headers: {
-            'Content-Type': 'text/event-stream; charset=utf-8',
-            'Cache-Control': 'no-cache, no-transform',
-            ...cors,
-          },
-        });
+        return new Response(
+          normalizeSseStream(upstream, c.provider, { provider: c.provider, modelId: c.modelId }),
+          {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/event-stream; charset=utf-8',
+              'Cache-Control': 'no-cache, no-transform',
+              ...cors,
+            },
+          }
+        );
       }
 
       const errText = await upstream.text().catch(() => '');

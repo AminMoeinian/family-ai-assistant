@@ -1,6 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Sparkles, Zap, Brain, Feather, Check } from 'lucide-react';
-import type { ModelOption } from '../types';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChevronDown,
+  Sparkles,
+  Zap,
+  Brain,
+  Feather,
+  Check,
+  Crown,
+  KeyRound,
+  Wand2,
+} from 'lucide-react';
+import type { ModelCategory, ModelOption } from '../types';
+import { useI18n } from '../i18n';
 
 interface ModelSelectorProps {
   models: ModelOption[];
@@ -8,24 +19,72 @@ interface ModelSelectorProps {
   onSelect: (modelId: string) => void;
 }
 
-function getModelIcon(model: ModelOption) {
+function inferCategory(model: ModelOption): ModelCategory {
+  if (model.isPersonal) return 'personal';
+  if (model.category) return model.category;
+  if (model.provider === 'auto' || model.id === 'auto-smart') return 'auto';
+  if (model.tier === 'paid') return 'premium';
   const lower = `${model.friendlyName} ${model.badge}`.toLowerCase();
-  if (lower.includes('reason') || lower.includes('smart')) return <Brain className="w-4 h-4" />;
-  if (lower.includes('creative') || lower.includes('writ')) return <Feather className="w-4 h-4" />;
-  if (lower.includes('fast') || lower.includes('lightning') || lower.includes('instant'))
-    return <Zap className="w-4 h-4" />;
+  if (lower.includes('reason') || lower.includes('flagship') || lower.includes('coding')) {
+    return 'reasoning';
+  }
+  if (lower.includes('writ') || lower.includes('summary')) return 'writing';
+  return 'fast';
+}
+
+function getModelIcon(model: ModelOption) {
+  const cat = inferCategory(model);
+  if (cat === 'auto') return <Wand2 className="w-4 h-4" />;
+  if (cat === 'personal') return <KeyRound className="w-4 h-4" />;
+  if (cat === 'premium') return <Crown className="w-4 h-4" />;
+  if (cat === 'reasoning') return <Brain className="w-4 h-4" />;
+  if (cat === 'writing') return <Feather className="w-4 h-4" />;
+  if (cat === 'fast') return <Zap className="w-4 h-4" />;
   return <Sparkles className="w-4 h-4" />;
 }
+
+const CATEGORY_ORDER: ModelCategory[] = [
+  'auto',
+  'fast',
+  'reasoning',
+  'writing',
+  'premium',
+  'personal',
+];
 
 export const ModelSelector: React.FC<ModelSelectorProps> = ({
   models,
   selectedModelId,
   onSelect,
 }) => {
+  const { lang } = useI18n();
+  const isFa = lang === 'fa';
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const selected = models.find((m) => m.id === selectedModelId) || models[0];
+
+  const categoryLabels: Record<ModelCategory, string> = {
+    auto: isFa ? 'انتخاب هوشمند خودکار' : 'Smart Auto-Router',
+    fast: isFa ? 'سریع و روزمره (رایگان)' : 'Everyday & Fast (Free)',
+    reasoning: isFa ? 'استدلال عمیق و کدنویسی (رایگان)' : 'Reasoning & Coding (Free)',
+    writing: isFa ? 'نگارش و ترجمه (رایگان)' : 'Writing & Multilingual (Free)',
+    premium: isFa ? 'مدل‌های حرفه‌ای (پولی)' : 'Premium Models (Paid)',
+    personal: isFa ? 'مدل‌های شخصی من' : 'My Personal Models',
+  };
+
+  const grouped = useMemo(() => {
+    const map = new Map<ModelCategory, ModelOption[]>();
+    for (const cat of CATEGORY_ORDER) map.set(cat, []);
+    for (const m of models) {
+      const cat = inferCategory(m);
+      map.get(cat)!.push(m);
+    }
+    return CATEGORY_ORDER.filter((cat) => (map.get(cat)?.length || 0) > 0).map((cat) => ({
+      cat,
+      items: map.get(cat)!,
+    }));
+  }, [models]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -61,61 +120,67 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       </button>
 
       {open && (
-        <div className="absolute left-0 mt-2 w-80 sm:w-96 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-lg p-1.5 z-50">
-          <div className="px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-            Choose Assistant Style
-          </div>
-          <div className="max-h-80 overflow-y-auto space-y-0.5">
-            {models.map((model) => {
-              const isSelected = model.id === selected.id;
-              return (
-                <button
-                  key={model.id}
-                  type="button"
-                  onClick={() => {
-                    onSelect(model.id);
-                    setOpen(false);
-                  }}
-                  className={`w-full text-left flex items-start gap-3 p-2.5 rounded-xl transition-colors cursor-pointer ${
-                    isSelected
-                      ? 'bg-[var(--bg-elevated)]'
-                      : 'hover:bg-[var(--bg-elevated)]/70'
-                  }`}
-                >
-                  <div
-                    className={`mt-0.5 p-2 rounded-lg shrink-0 ${
-                      isSelected
-                        ? 'bg-[var(--accent)] text-white'
-                        : 'bg-[var(--bg-canvas)] text-[var(--text-secondary)] border border-[var(--border-subtle)]'
-                    }`}
-                  >
-                    {getModelIcon(model)}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold text-[var(--text-primary)] truncate">
-                        {model.friendlyName}
-                      </span>
-                      <span
-                        className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${
-                          model.tier === 'free'
-                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+        <div className="absolute start-0 mt-2 w-80 sm:w-[400px] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-xl p-2 z-50">
+          <div className="max-h-[70vh] overflow-y-auto space-y-3 pe-0.5">
+            {grouped.map(({ cat, items }) => (
+              <div key={cat} className="space-y-1">
+                <div className="px-2.5 pt-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                  {categoryLabels[cat]}
+                </div>
+                {items.map((model) => {
+                  const isSelected = model.id === selected.id;
+                  return (
+                    <button
+                      key={model.id}
+                      type="button"
+                      onClick={() => {
+                        onSelect(model.id);
+                        setOpen(false);
+                      }}
+                      className={`w-full text-start flex items-start gap-3 p-2.5 rounded-xl transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-[var(--bg-elevated)] ring-1 ring-[var(--accent)]/30'
+                          : 'hover:bg-[var(--bg-elevated)]/70'
+                      }`}
+                    >
+                      <div
+                        className={`mt-0.5 p-2 rounded-lg shrink-0 ${
+                          isSelected
+                            ? 'bg-[var(--accent)] text-white'
+                            : 'bg-[var(--bg-canvas)] text-[var(--text-secondary)] border border-[var(--border-subtle)]'
                         }`}
                       >
-                        {model.badge}
-                      </span>
-                    </div>
-                    <p className="text-xs text-[var(--text-secondary)] mt-0.5 leading-snug">
-                      {model.description}
-                    </p>
-                  </div>
-                  {isSelected && (
-                    <Check className="w-4 h-4 text-[var(--accent)] shrink-0 mt-1" />
-                  )}
-                </button>
-              );
-            })}
+                        {getModelIcon(model)}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                            {model.friendlyName}
+                          </span>
+                          <span
+                            className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${
+                              model.isPersonal
+                                ? 'bg-sky-500/15 text-sky-700 dark:text-sky-400'
+                                : model.tier === 'free'
+                                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                            }`}
+                          >
+                            {model.badge}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[var(--text-secondary)] mt-0.5 leading-snug">
+                          {model.description}
+                        </p>
+                      </div>
+                      {isSelected && (
+                        <Check className="w-4 h-4 text-[var(--accent)] shrink-0 mt-1" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </div>
         </div>
       )}

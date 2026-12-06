@@ -2,6 +2,7 @@ export type UserRole = 'user' | 'admin';
 export type UserStatus = 'pending' | 'approved' | 'suspended';
 
 export type ProviderId =
+  | 'auto'
   | 'gemini'
   | 'groq'
   | 'openrouter'
@@ -9,10 +10,21 @@ export type ProviderId =
   | 'cerebras'
   | 'nvidia'
   | 'huggingface'
+  | 'cohere'
   | 'freellmapi'
   | 'custom'
   | 'openai'
   | 'anthropic';
+
+export type ThinkingEffort = 'low' | 'medium' | 'high';
+
+export type ModelCategory =
+  | 'auto'
+  | 'fast'
+  | 'reasoning'
+  | 'writing'
+  | 'premium'
+  | 'personal';
 
 export interface DailyUsage {
   date: string; // YYYY-MM-DD (UTC)
@@ -39,6 +51,7 @@ export interface ModelOption {
   description: string;
   badge: string;
   tier: 'free' | 'paid';
+  category?: ModelCategory;
   provider: ProviderId;
   modelId: string;
   enabled: boolean;

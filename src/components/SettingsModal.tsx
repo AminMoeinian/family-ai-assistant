@@ -34,6 +34,7 @@ import {
 } from '../lib/firebase';
 import { fetchProviderModels, testProviderKey } from '../lib/api';
 import { ALL_PROVIDER_PRESETS, PROVIDER_LABELS } from '../lib/defaultModels';
+import { useI18n } from '../i18n';
 
 interface SettingsModalProps {
   profile: UserProfile;
@@ -54,6 +55,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleDarkMode,
   onClose,
 }) => {
+  const { lang } = useI18n();
   const [tab, setTab] = useState<'memory' | 'models' | 'general'>('memory');
   const [newContent, setNewContent] = useState('');
   const [newCategory, setNewCategory] = useState<MemoryCategory>('preference');
@@ -492,18 +494,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         key={preset.id}
                         className="p-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-2"
                       >
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-medium text-[var(--text-primary)]">{preset.name}</span>
+                        <div className="flex items-center justify-between text-xs gap-2">
+                          <div>
+                            <span className="font-medium text-[var(--text-primary)]">{preset.name}</span>
+                            <span className="ms-2 text-[10px] text-emerald-700 dark:text-emerald-400">
+                              {preset.quotaNote}
+                            </span>
+                          </div>
                           <a
                             href={preset.keyUrl}
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-[11px] text-[var(--accent)] hover:underline"
+                            className="inline-flex items-center gap-1 text-[11px] text-[var(--accent)] hover:underline shrink-0"
                           >
-                            Get Free Key
+                            Get Key
                             <ExternalLink className="w-3 h-3" />
                           </a>
                         </div>
+                        <p className="text-[11px] text-[var(--text-secondary)]">
+                          {lang === 'fa' ? preset.guideFa : preset.guideEn}
+                        </p>
                         <div className="flex items-center gap-2">
                           <div className="relative flex-1">
                             <input

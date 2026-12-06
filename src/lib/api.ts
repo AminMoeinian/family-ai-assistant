@@ -6,6 +6,7 @@ import type {
   ProjectItem,
   ProviderId,
   SharedProvidersConfig,
+  ThinkingEffort,
   TokenUsage,
   UserAiSettings,
   UserMemory,
@@ -56,6 +57,30 @@ export async function fetchProxyStatus(): Promise<{
 export interface StreamChatResult {
   text: string;
   usage: TokenUsage;
+  routedModelId?: string;
+  routedProvider?: string;
+}
+
+/**
+ * RTK-inspired context token optimizer: compacts noisy whitespace/blank lines
+ * in older conversation turns while keeping the latest user message 100% verbatim.
+ */
+function compactHistoryForTokens(messages: ChatTurnInput[]): ChatTurnInput[] {
+  const recent = messages.slice(-24);
+  return recent.map((m, idx) => {
+    const isLatest = idx === recent.length - 1;
+    if (isLatest) return m;
+    const compacted = m.content
+      .replace(/\n{3,}/g, '\n\n')
+      .replace(/[ \t]{3,}/g, ' ')
+      .trim()
+      .slice(0, 6000);
+    const keepAttachments =
+      idx >= recent.length - 2
+        ? m.attachments
+        : m.attachments?.filter((a) => a.kind === 'file');
+    return { ...m, content: compacted, attachments: keepAttachments };
+  });
 }
 
 function estimateTokenCount(text: string): number {
@@ -84,10 +109,11 @@ async function streamViaSecureProxy(opts: {
   modelId: string;
   systemPrompt: string;
   messages: ChatTurnInput[];
+  thinkingEffort: ThinkingEffort;
   supportsFailover?: boolean;
   signal?: AbortSignal;
   onToken: (token: string) => void;
-}): Promise<{ text: string; usage?: TokenUsage }> {
+}): Promise<{ text: string; usage?: TokenUsage; routed?: { provider: string; modelId: string } }> {
   const proxyUrl = getProxyBaseUrl();
   if (!proxyUrl) {
     throw new Error(
@@ -109,6 +135,7 @@ async function streamViaSecureProxy(opts: {
       modelId: opts.modelId,
       systemPrompt: opts.systemPrompt,
       messages: opts.messages.slice(-30),
+      thinkingEffort: opts.thinkingEffort,
       supportsFailover: opts.supportsFailover !== false,
     }),
     signal: opts.signal,
@@ -124,6 +151,7 @@ async function streamViaSecureProxy(opts: {
   let buffer = '';
   let fullText = '';
   let capturedUsage: TokenUsage | undefined;
+  let routed: { provider: string; modelId: string } | undefined;
 
   try {
     while (true) {
@@ -142,9 +170,11 @@ async function streamViaSecureProxy(opts: {
           const evt = JSON.parse(jsonStr) as {
             token?: string;
             error?: string;
+            routed?: { provider: string; modelId: string };
             usage?: { inputTokens: number; outputTokens: number; totalTokens: number };
           };
           if (evt.error) throw new Error(evt.error);
+          if (evt.routed) routed = evt.routed;
           if (typeof evt.token === 'string' && evt.token) {
             fullText += evt.token;
             opts.onToken(evt.token);
@@ -169,7 +199,7 @@ async function streamViaSecureProxy(opts: {
     reader.releaseLock();
   }
 
-  return { text: fullText, usage: capturedUsage };
+  return { text: fullText, usage: capturedUsage, routed };
 }
 
 const OPENAI_COMPAT_ENDPOINTS: Partial<Record<ProviderId, string>> = {
@@ -179,6 +209,7 @@ const OPENAI_COMPAT_ENDPOINTS: Partial<Record<ProviderId, string>> = {
   mistral: 'https://api.mistral.ai/v1',
   nvidia: 'https://integrate.api.nvidia.com/v1',
   huggingface: 'https://router.huggingface.co/v1',
+  cohere: 'https://api.cohere.ai/compatibility/v1',
   openai: 'https://api.openai.com/v1',
 };
 
@@ -190,6 +221,9 @@ const FREE_FAILOVER_CHAIN: Array<{ provider: ProviderId; modelId: string }> = [
   { provider: 'cerebras', modelId: 'llama-3.3-70b' },
   { provider: 'openrouter', modelId: 'meta-llama/llama-3.3-70b-instruct:free' },
   { provider: 'mistral', modelId: 'mistral-small-latest' },
+  { provider: 'nvidia', modelId: 'meta/llama-3.3-70b-instruct' },
+  { provider: 'huggingface', modelId: 'Qwen/Qwen2.5-72B-Instruct' },
+  { provider: 'cohere', modelId: 'command-a-03-2025' },
 ];
 
 const DEPRECATED_GEMINI_MAP: Record<string, string> = {
@@ -239,6 +273,7 @@ function parseDataUrl(dataUrl: string): { mimeType: string; base64: string } | n
 export interface StreamChatParams {
   model: ModelOption | PersonalModelOption;
   messages: ChatTurnInput[];
+  thinkingEffort?: ThinkingEffort;
   profile: UserProfile;
   project?: ProjectItem | null;
   memories?: UserMemory[];
@@ -678,6 +713,8 @@ async function streamAnthropic(opts: {
  *    ALL Admin API keys live in encrypted Worker Secrets — NEVER exposed to any user's browser!
  */
 export async function streamChatCompletion(params: StreamChatParams): Promise<StreamChatResult> {
+  const effort: ThinkingEffort = params.thinkingEffort || 'medium';
+  const compactedMessages = compactHistoryForTokens(params.messages);
   const systemPrompt = buildSystemPrompt({
     project: params.project,
     memories: params.memories,
@@ -685,7 +722,7 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<St
   });
 
   const buildFallbackUsage = (text: string, usedPersonalKey: boolean): TokenUsage => {
-    const inputTokens = estimateInputTokens(systemPrompt, params.messages);
+    const inputTokens = estimateInputTokens(systemPrompt, compactedMessages);
     const outputTokens = estimateTokenCount(text);
     return {
       inputTokens,
@@ -699,6 +736,7 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<St
   // 1. Check if we should use the user's OWN personal key (BYOK)
   const personalCandidates = resolveCandidates({
     ...params,
+    messages: compactedMessages,
     sharedProviders: { keys: {}, updatedAt: 0 },
   }).filter((c) => c.isPersonalKey);
 
@@ -729,7 +767,7 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<St
               modelId: candidate.modelId,
               apiKey: candidate.apiKey,
               systemPrompt,
-              messages: params.messages,
+              messages: compactedMessages,
               signal: params.signal,
               onToken: (tok) => {
                 streamedAnyToken = true;
@@ -741,7 +779,7 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<St
                 modelId: candidate.modelId,
                 apiKey: candidate.apiKey,
                 systemPrompt,
-                messages: params.messages,
+                messages: compactedMessages,
                 signal: params.signal,
                 onToken: (tok) => {
                   streamedAnyToken = true;
@@ -754,7 +792,7 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<St
                 apiKey: candidate.apiKey,
                 baseUrl: candidate.baseUrl,
                 systemPrompt,
-                messages: params.messages,
+                messages: compactedMessages,
                 signal: params.signal,
                 onToken: (tok) => {
                   streamedAnyToken = true;
@@ -762,14 +800,18 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<St
                 },
               });
 
-      return { text, usage: buildFallbackUsage(text, true) };
+      return {
+        text,
+        usage: buildFallbackUsage(text, true),
+        routedModelId: candidate.modelId,
+        routedProvider: candidate.provider,
+      };
     } catch (err) {
       if (params.signal?.aborted) throw err;
       lastError = err instanceof Error ? err.message : 'Personal provider error';
       if (params.model.isPersonal || streamedAnyToken) {
         throw new Error(lastError);
       }
-      // If personal key failed before streaming on a shared model, fall through to secure proxy!
     }
   }
 
@@ -787,7 +829,8 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<St
     provider: params.model.provider,
     modelId: params.model.modelId,
     systemPrompt,
-    messages: params.messages,
+    messages: compactedMessages,
+    thinkingEffort: effort,
     supportsFailover: params.model.supportsFailover,
     signal: params.signal,
     onToken: params.onToken,
@@ -797,6 +840,8 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<St
   return {
     text: proxyRes.text,
     usage: proxyRes.usage || buildFallbackUsage(proxyRes.text, false),
+    routedModelId: proxyRes.routed?.modelId,
+    routedProvider: proxyRes.routed?.provider,
   };
 }
 

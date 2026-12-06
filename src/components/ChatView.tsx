@@ -24,6 +24,7 @@ import type {
   ChatMessage,
   ModelOption,
   ProjectItem,
+  ThinkingEffort,
   UserProfile,
 } from '../types';
 import { ModelSelector } from './ModelSelector';
@@ -36,6 +37,8 @@ interface ChatViewProps {
   models: ModelOption[];
   selectedModelId: string;
   onSelectModel: (modelId: string) => void;
+  thinkingEffort: ThinkingEffort;
+  onSelectThinkingEffort: (effort: ThinkingEffort) => void;
   activeProject: ProjectItem | null;
   messages: ChatMessage[];
   streamingText: string;
@@ -58,6 +61,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   models,
   selectedModelId,
   onSelectModel,
+  thinkingEffort,
+  onSelectThinkingEffort,
   activeProject,
   messages,
   streamingText,
@@ -622,7 +627,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           />
 
           <div className="flex items-center justify-between px-1.5 pt-1">
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
                 disabled={isStreaming || attaching}
@@ -635,6 +640,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   {lang === 'fa' ? 'عکس / فایل' : 'Attach'}
                 </span>
               </button>
+
+              {/* Thinking Effort Selector */}
+              <div
+                className="inline-flex items-center rounded-xl bg-[var(--bg-elevated)] p-0.5 border border-[var(--border-subtle)] text-[11px]"
+                title={lang === 'fa' ? 'میزان تفکر و دقت مدل' : 'Thinking / Reasoning Effort'}
+              >
+                <Brain className="w-3.5 h-3.5 text-[var(--accent)] mx-1.5 shrink-0" />
+                {(
+                  [
+                    { id: 'low', en: 'Low', fa: 'سریع' },
+                    { id: 'medium', en: 'Med', fa: 'متعادل' },
+                    { id: 'high', en: 'High', fa: 'عمیق' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onSelectThinkingEffort(opt.id)}
+                    className={`px-2 py-1 rounded-lg font-medium transition-colors cursor-pointer ${
+                      thinkingEffort === opt.id
+                        ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {lang === 'fa' ? opt.fa : opt.en}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {isStreaming ? (

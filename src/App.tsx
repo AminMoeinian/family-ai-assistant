@@ -8,6 +8,7 @@ import type {
   ModelOption,
   ProjectItem,
   SharedProvidersConfig,
+  ThinkingEffort,
   UsageLogEntry,
   UserAiSettings,
   UserMemory,
@@ -88,6 +89,10 @@ export const App: React.FC = () => {
 
   const [models, setModels] = useState<ModelOption[]>(DEFAULT_MODELS);
   const [selectedModelId, setSelectedModelId] = useState<string>(DEFAULT_MODELS[0].id);
+  const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>(() => {
+    const saved = localStorage.getItem('hearth-thinking');
+    return saved === 'low' || saved === 'high' ? saved : 'medium';
+  });
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [chats, setChats] = useState<ChatThread[]>([]);
   const initialRoute = useMemo(() => parseHashRoute(), []);
@@ -274,6 +279,7 @@ export const App: React.FC = () => {
       const result = await streamChatCompletion({
         model: chosenModel,
         messages: history,
+        thinkingEffort,
         profile,
         project: targetProject,
         memories,
@@ -288,19 +294,24 @@ export const App: React.FC = () => {
       accumulated = result.text;
 
       if (accumulated.trim()) {
+        const displayModelLabel =
+          chosenModel.provider === 'auto' && result.routedModelId
+            ? `Auto → ${result.routedModelId}`
+            : chosenModel.friendlyName;
+
         await addChatMessage(authUser.uid, chatId, {
           role: 'assistant',
           content: accumulated,
           usage: result.usage,
-          modelId: chosenModel.id,
-          modelLabel: chosenModel.friendlyName,
+          modelId: result.routedModelId || chosenModel.id,
+          modelLabel: displayModelLabel,
           createdAt: Date.now(),
         });
 
         await recordUsageLog(authUser.uid, {
-          modelId: chosenModel.modelId,
-          modelLabel: chosenModel.friendlyName,
-          provider: chosenModel.provider,
+          modelId: result.routedModelId || chosenModel.modelId,
+          modelLabel: displayModelLabel,
+          provider: result.routedProvider || chosenModel.provider,
           inputTokens: result.usage.inputTokens,
           outputTokens: result.usage.outputTokens,
           totalTokens: result.usage.totalTokens,
@@ -533,6 +544,11 @@ export const App: React.FC = () => {
         models={visibleModels}
         selectedModelId={selectedModelId}
         onSelectModel={setSelectedModelId}
+        thinkingEffort={thinkingEffort}
+        onSelectThinkingEffort={(eff) => {
+          setThinkingEffort(eff);
+          localStorage.setItem('hearth-thinking', eff);
+        }}
         activeProject={activeProject}
         messages={messages}
         streamingText={streamingText}

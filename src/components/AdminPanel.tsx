@@ -33,6 +33,7 @@ import {
   DEFAULT_MODELS,
   PROVIDER_LABELS,
 } from '../lib/defaultModels';
+import { useI18n } from '../i18n';
 
 interface AdminPanelProps {
   currentAdmin: UserProfile;
@@ -51,6 +52,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   sharedProviders: _sharedProviders,
   onBackToChat,
 }) => {
+  const { lang } = useI18n();
   const [activeTab, setActiveTab] = useState<'users' | 'models' | 'keys'>('users');
   const [statusFilter, setStatusFilter] = useState<'all' | UserStatus>('all');
   const [busyUid, setBusyUid] = useState<string | null>(null);
@@ -670,11 +672,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           {preset.name}
                         </div>
                         <div className="text-[11px] text-[var(--text-secondary)]">
-                          Default: <span className="font-mono-code">{preset.defaultModel}</span>
+                          Default: <span className="font-mono-code">{preset.defaultModel}</span> ·{' '}
+                          <span className="text-emerald-700 dark:text-emerald-400">{preset.quotaNote}</span>
                         </div>
                       </div>
                       <span
-                        className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full ${
+                        className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full shrink-0 ${
                           isSet
                             ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
                             : 'bg-stone-500/15 text-[var(--text-secondary)]'
@@ -683,6 +686,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         {isSet ? 'Active on Proxy' : 'Not Set'}
                       </span>
                     </div>
+
+                    <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                      {lang === 'fa' ? preset.guideFa : preset.guideEn}
+                    </p>
 
                     <div className="flex items-center justify-between gap-2 pt-1">
                       <code className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px] font-mono-code text-[var(--text-secondary)] truncate">
