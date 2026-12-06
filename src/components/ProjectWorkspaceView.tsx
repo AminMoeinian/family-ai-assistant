@@ -150,7 +150,7 @@ export const ProjectWorkspaceView: React.FC<ProjectWorkspaceViewProps> = ({
   return (
     <div className="flex-1 flex flex-col h-full min-w-0 bg-[var(--bg-canvas)] overflow-hidden">
       {/* Top Bar */}
-      <header className="shrink-0 pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/92 backdrop-blur-md">
+      <header className="shrink-0 pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] z-20">
         <div className="h-14 px-3 sm:px-6 flex items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
           <button

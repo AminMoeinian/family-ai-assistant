@@ -26,6 +26,492 @@ export interface Env {
   COHERE_API_KEY?: string;
   OPENAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
+  // Optional search API keys (Worker also has built-in 100% free live search!)
+  TAVILY_API_KEY?: string;
+  BRAVE_SEARCH_API_KEY?: string;
+  SERPER_API_KEY?: string;
+}
+
+interface WebSearchResult {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&#x27;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanSearchQuery(raw: string): string {
+  let q = raw.replace(/\s+/g, ' ').trim();
+  // Remove conversational filler words for sharper web search results
+  const cleaned = q
+    .replace(/[؟?!.،,]+/g, ' ')
+    .replace(
+      /^(لطفا|لطفاً|میشه بگی|بگو|بهم بگو|به من بگو|میخوام بدونم|می‌خوام بدونم|سرچ کن|جستجو کن|please|can you tell me|tell me|search for|look up|find out)\s+/i,
+      ''
+    )
+    .replace(/\s+(کیه|کیست|چیه|چیست|کجاست|چه کسی است|چه کسی هست|چی هست)$/i, '')
+    .replace(/^(who is|what is|who was|what was)\s+/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.length >= 2 ? cleaned.slice(0, 180) : q.slice(0, 180);
+}
+
+function unwrapDdgUrl(href: string): string {
+  const cleanHref = decodeHtmlEntities(href);
+  try {
+    const full = cleanHref.startsWith('//') ? `https:${cleanHref}` : cleanHref;
+    const u = new URL(full);
+    const uddg = u.searchParams.get('uddg');
+    if (uddg) return uddg;
+    if (full.startsWith('http')) return full;
+  } catch {
+    // ignore
+  }
+  return cleanHref;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 3800
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function searchBraveHtml(query: string): Promise<WebSearchResult[]> {
+  try {
+    const res = await fetchWithTimeout(
+      `https://search.brave.com/search?q=${encodeURIComponent(query)}`,
+      {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml',
+          'Accept-Language': 'en-US,en;q=0.9,fa;q=0.8',
+        },
+      },
+      4000
+    );
+    if (!res.ok) return [];
+    const html = await res.text();
+    const parts = html.split('data-type="web"').slice(1, 10);
+    const results: WebSearchResult[] = [];
+
+    for (const block of parts) {
+      const chunk = block.slice(0, 4200);
+      const hrefMatch = chunk.match(/href="((?:\/go\/v1\/|https?:\/\/)[^"]+)"/);
+      const titleMatch = chunk.match(/search-snippet-title[^>]*>([\s\S]*?)<\/div>/);
+      const descMatch = chunk.match(/class="content [^"]*"[^>]*>([\s\S]*?)<\/div>/);
+      const citeMatch = chunk.match(/class="snippet-url[^"]*"[^>]*>([\s\S]*?)<\/cite>/);
+
+      const stripComments = (s: string) => s.replace(/<!--[\s\S]*?-->/g, ' ');
+      const title = titleMatch ? decodeHtmlEntities(stripComments(titleMatch[1])) : '';
+      const snippet = descMatch ? decodeHtmlEntities(stripComments(descMatch[1])) : '';
+      const citeText = citeMatch
+        ? decodeHtmlEntities(stripComments(citeMatch[1])).replace(/\s*›\s*/g, '/').replace(/\s+/g, '')
+        : '';
+
+      let url = '';
+      if (hrefMatch) {
+        const rawHref = decodeHtmlEntities(hrefMatch[1]);
+        url = rawHref.startsWith('/go/v1/') ? `https://search.brave.com${rawHref}` : rawHref;
+      } else if (citeText.startsWith('http')) {
+        url = citeText;
+      }
+
+      if (title && url.startsWith('http')) {
+        results.push({
+          title,
+          url,
+          snippet: snippet || (citeText ? `Source: ${citeText}` : ''),
+        });
+      }
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Fast bilingual single-query builder (~200ms via Groq free tier):
+ * Turns a Persian name/query like "امین معینیان" into ONE combined Brave OR-query
+ * (`"امین معینیان" OR "Amin Moeinian"`) so we fire only 1 single HTTP request (no burst rate-limit!)
+ * while returning both Persian and English results (LinkedIn, Google Scholar, GitHub, Persian sites).
+ */
+async function buildCombinedSearchQuery(cleanedQuery: string, env: Env): Promise<string> {
+  const isFa = /[\u0600-\u06FF]/.test(cleanedQuery);
+  const words = cleanedQuery.split(/\s+/).filter(Boolean);
+  const exactFa = words.length >= 2 && words.length <= 4 ? `"${cleanedQuery}"` : cleanedQuery;
+
+  if (!isFa) return cleanedQuery;
+
+  const groqKey = getSecretKey(env, 'groq');
+  if (!groqKey) return exactFa;
+
+  try {
+    const res = await fetchWithTimeout(
+      'https://api.groq.com/openai/v1/chat/completions',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${groqKey}`,
+        },
+        body: JSON.stringify({
+          model: 'qwen/qwen3.8-27b',
+          temperature: 0,
+          max_tokens: 180,
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Translate or transliterate this Persian search query into a short English search query (for Iranian/Persian names, write standard Latin spelling like Amin Moeinian). Output ONLY the English query on one line, no explanation.',
+            },
+            { role: 'user', content: `/no_think ${cleanedQuery}` },
+          ],
+        }),
+      },
+      2200
+    );
+    if (res.ok) {
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const enQuery = (data.choices?.[0]?.message?.content || '')
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/["'`\n\r]+/g, ' ')
+        .trim()
+        .slice(0, 90);
+      if (enQuery && /[a-zA-Z]{2,}/.test(enQuery)) {
+        const enWords = enQuery.split(/\s+/).filter(Boolean);
+        const exactEn = enWords.length >= 2 && enWords.length <= 4 ? `"${enQuery}"` : enQuery;
+        return `${exactFa} OR ${exactEn}`;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return exactFa;
+}
+
+async function searchBingRss(query: string): Promise<WebSearchResult[]> {
+  try {
+    const res = await fetch(
+      `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss&count=8`,
+      {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
+          'Accept-Language': 'fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7',
+        },
+      }
+    );
+    if (!res.ok) return [];
+    const xml = await res.text();
+    const results: WebSearchResult[] = [];
+    const itemRegex =
+      /<item>[\s\S]*?<title>([\s\S]*?)<\/title>[\s\S]*?<link>([\s\S]*?)<\/link>[\s\S]*?(?:<description>([\s\S]*?)<\/description>)?[\s\S]*?<\/item>/g;
+    let m: RegExpExecArray | null;
+    while ((m = itemRegex.exec(xml)) !== null && results.length < 8) {
+      const title = decodeHtmlEntities(m[1].replace(/<!\[CDATA\[|\]\]>/g, ''));
+      const url = decodeHtmlEntities(m[2].replace(/<!\[CDATA\[|\]\]>/g, '')).trim();
+      const snippet = decodeHtmlEntities((m[3] || '').replace(/<!\[CDATA\[|\]\]>/g, ''));
+      if (title && url.startsWith('http')) {
+        results.push({ title, url, snippet });
+      }
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+async function searchDuckDuckGoHtml(query: string): Promise<WebSearchResult[]> {
+  try {
+    const res = await fetch(
+      `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
+      {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml',
+          'Accept-Language': 'fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7',
+        },
+      }
+    );
+    if (!res.ok) return [];
+    const html = await res.text();
+    const results: WebSearchResult[] = [];
+
+    const linkRegex = /class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
+    const snippetRegex = /class="result__snippet"[^>]*>([\s\S]*?)<\/(?:a|div|span)>/g;
+
+    const links: Array<{ url: string; title: string }> = [];
+    let m: RegExpExecArray | null;
+    while ((m = linkRegex.exec(html)) !== null && links.length < 8) {
+      const url = unwrapDdgUrl(m[1]);
+      const title = decodeHtmlEntities(m[2]);
+      if (title && url.startsWith('http')) {
+        links.push({ url, title });
+      }
+    }
+
+    const snippets: string[] = [];
+    while ((m = snippetRegex.exec(html)) !== null && snippets.length < 8) {
+      snippets.push(decodeHtmlEntities(m[1]));
+    }
+
+    for (let i = 0; i < links.length; i++) {
+      results.push({
+        title: links[i].title,
+        url: links[i].url,
+        snippet: snippets[i] || '',
+      });
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+async function searchDuckDuckGoLite(query: string): Promise<WebSearchResult[]> {
+  try {
+    const res = await fetch('https://lite.duckduckgo.com/lite/', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      },
+      body: `q=${encodeURIComponent(query)}`,
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    const results: WebSearchResult[] = [];
+    const linkRegex = /<a[^>]+class=['"]result-link['"][^>]+href=['"]([^'"]+)['"][^>]*>([\s\S]*?)<\/a>/g;
+    const snipRegex = /<td[^>]+class=['"]result-snippet['"][^>]*>([\s\S]*?)<\/td>/g;
+
+    const links: Array<{ url: string; title: string }> = [];
+    let m: RegExpExecArray | null;
+    while ((m = linkRegex.exec(html)) !== null && links.length < 8) {
+      const url = unwrapDdgUrl(m[1]);
+      const title = decodeHtmlEntities(m[2]);
+      if (title && url.startsWith('http')) links.push({ url, title });
+    }
+    const snippets: string[] = [];
+    while ((m = snipRegex.exec(html)) !== null && snippets.length < 8) {
+      snippets.push(decodeHtmlEntities(m[1]));
+    }
+    for (let i = 0; i < links.length; i++) {
+      results.push({ title: links[i].title, url: links[i].url, snippet: snippets[i] || '' });
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+async function searchWikipediaAndNews(query: string): Promise<WebSearchResult[]> {
+  const results: WebSearchResult[] = [];
+  const isFa = /[\u0600-\u06FF]/.test(query);
+  const wikiLang = isFa ? 'fa' : 'en';
+
+  const [wikiRes, newsRes] = await Promise.allSettled([
+    fetch(
+      `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+        query
+      )}&srlimit=4&format=json&utf8=1`,
+      { headers: { 'User-Agent': 'HearthAI/1.0 (Family Assistant)' } }
+    ).then((r) => (r.ok ? r.json() : null)),
+    fetch(
+      `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=${
+        isFa ? 'fa&gl=IR&ceid=IR:fa' : 'en-US&gl=US&ceid=US:en'
+      }`,
+      { headers: { 'User-Agent': 'Mozilla/5.0' } }
+    ).then((r) => (r.ok ? r.text() : '')),
+  ]);
+
+  if (wikiRes.status === 'fulfilled' && wikiRes.value) {
+    const items = (
+      wikiRes.value as {
+        query?: { search?: Array<{ title: string; snippet?: string }> };
+      }
+    ).query?.search;
+    const queryWords = query
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((w) => w.length >= 2);
+    for (const item of items || []) {
+      const cleanSnip = decodeHtmlEntities(item.snippet || '');
+      const haystack = `${item.title} ${cleanSnip}`.toLowerCase();
+      // Only include Wikipedia results that genuinely match the query (avoid unrelated namesake pages!)
+      const matchesAll =
+        queryWords.length <= 3
+          ? queryWords.every((w) => haystack.includes(w))
+          : queryWords.filter((w) => haystack.includes(w)).length >= Math.ceil(queryWords.length * 0.6);
+      if (!matchesAll) continue;
+      results.push({
+        title: `${item.title} — Wikipedia`,
+        url: `https://${wikiLang}.wikipedia.org/wiki/${encodeURIComponent(
+          item.title.replace(/ /g, '_')
+        )}`,
+        snippet: cleanSnip,
+      });
+    }
+  }
+
+  if (newsRes.status === 'fulfilled' && newsRes.value) {
+    const xml = newsRes.value;
+    const itemRegex = /<item>[\s\S]*?<title>([\s\S]*?)<\/title>[\s\S]*?<link>([\s\S]*?)<\/link>[\s\S]*?(?:<pubDate>([\s\S]*?)<\/pubDate>)?[\s\S]*?<\/item>/g;
+    let m: RegExpExecArray | null;
+    let count = 0;
+    while ((m = itemRegex.exec(xml)) !== null && count < 4) {
+      const title = decodeHtmlEntities(m[1].replace(/<!\[CDATA\[|\]\]>/g, ''));
+      const url = m[2].trim();
+      const pubDate = m[3] ? m[3].trim() : '';
+      if (title && url.startsWith('http')) {
+        results.push({ title, url, snippet: pubDate ? `Published: ${pubDate}` : '' });
+        count++;
+      }
+    }
+  }
+
+  return results;
+}
+
+async function performLiveWebSearch(rawQuery: string, env: Env): Promise<{
+  query: string;
+  results: WebSearchResult[];
+  engine: string;
+}> {
+  const query = cleanSearchQuery(rawQuery);
+  if (!query) return { query: '', results: [], engine: 'none' };
+
+  // 0. Optional Serper.dev Google Search API (2,500 free Google searches, zero credit card!)
+  if (env.SERPER_API_KEY?.trim()) {
+    try {
+      const res = await fetchWithTimeout(
+        'https://google.serper.dev/search',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-API-KEY': env.SERPER_API_KEY.trim(),
+          },
+          body: JSON.stringify({ q: query, num: 7 }),
+        },
+        3500
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          organic?: Array<{ title: string; link: string; snippet?: string }>;
+        };
+        const mapped = (data.organic || []).map((r) => ({
+          title: r.title,
+          url: r.link,
+          snippet: r.snippet || '',
+        }));
+        if (mapped.length > 0) return { query, results: mapped, engine: 'serper-google' };
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // 1. Optional Tavily API key (1,000 free AI searches/month, zero credit card!)
+  if (env.TAVILY_API_KEY?.trim()) {
+    try {
+      const res = await fetchWithTimeout(
+        'https://api.tavily.com/search',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            api_key: env.TAVILY_API_KEY.trim(),
+            query,
+            max_results: 6,
+          }),
+        },
+        3500
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          results?: Array<{ title: string; url: string; content: string }>;
+        };
+        const mapped = (data.results || []).map((r) => ({
+          title: r.title,
+          url: r.url,
+          snippet: r.content.slice(0, 320),
+        }));
+        if (mapped.length > 0) return { query, results: mapped, engine: 'tavily' };
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // 2. Optional Brave Search API key
+  if (env.BRAVE_SEARCH_API_KEY?.trim()) {
+    try {
+      const res = await fetchWithTimeout(
+        `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=6`,
+        {
+          headers: {
+            Accept: 'application/json',
+            'X-Subscription-Token': env.BRAVE_SEARCH_API_KEY.trim(),
+          },
+        },
+        3500
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          web?: { results?: Array<{ title: string; url: string; description: string }> };
+        };
+        const mapped = (data.web?.results || []).map((r) => ({
+          title: r.title,
+          url: r.url,
+          snippet: decodeHtmlEntities(r.description || '').slice(0, 320),
+        }));
+        if (mapped.length > 0) return { query, results: mapped, engine: 'brave' };
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // 3. Free Brave Search HTML (SINGLE bilingual OR-query request — fast, zero burst rate-limit!)
+  const combinedQuery = await buildCombinedSearchQuery(query, env);
+  const braveResults = await searchBraveHtml(combinedQuery);
+  if (braveResults.length > 0) {
+    return { query: combinedQuery, results: braveResults.slice(0, 8), engine: 'brave-web' };
+  }
+
+  // 4. Fast fallback: Wikipedia + Google News RSS (never blocked, <500ms)
+  const fallback = await searchWikipediaAndNews(query);
+  if (fallback.length > 0) return { query, results: fallback.slice(0, 6), engine: 'wiki-news' };
+
+  return { query, results: [], engine: 'empty' };
 }
 
 type ProviderId =
@@ -640,6 +1126,7 @@ function normalizeSseStream(
   let outputTokens = 0;
   let totalTokens = 0;
   let sentRouted = false;
+  const groundingLinks = new Map<string, string>(); // uri -> title
 
   return new ReadableStream({
     async pull(controller) {
@@ -652,6 +1139,17 @@ function normalizeSseStream(
       while (true) {
         const { value, done } = await reader.read();
         if (done) {
+          if (groundingLinks.size > 0) {
+            const sourcesMd =
+              '\n\n---\n**Sources:**\n' +
+              Array.from(groundingLinks.entries())
+                .slice(0, 6)
+                .map(([uri, title]) => `- [${title}](${uri})`)
+                .join('\n');
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify({ token: sourcesMd })}\n\n`)
+            );
+          }
           const usagePayload =
             totalTokens > 0 || inputTokens > 0 || outputTokens > 0
               ? {
@@ -695,6 +1193,16 @@ function normalizeSseStream(
                 totalTokens = Number(
                   parsed.usageMetadata.totalTokenCount || inputTokens + outputTokens
                 );
+              }
+              const chunks = parsed?.candidates?.[0]?.groundingMetadata?.groundingChunks;
+              if (Array.isArray(chunks)) {
+                for (const ch of chunks) {
+                  const uri = ch?.web?.uri;
+                  const title = ch?.web?.title || uri;
+                  if (typeof uri === 'string' && uri.startsWith('http') && !groundingLinks.has(uri)) {
+                    groundingLinks.set(uri, String(title).slice(0, 120));
+                  }
+                }
               }
             } else if (provider === 'anthropic') {
               if (parsed?.type === 'content_block_delta' && typeof parsed?.delta?.text === 'string') {
@@ -745,10 +1253,18 @@ export default {
 
     // 1. Public-safe status endpoint (returns ONLY booleans, NEVER key values!)
     if (url.pathname === '/status' && req.method === 'GET') {
+      const webSearchProvider = env.SERPER_API_KEY?.trim()
+        ? 'serper'
+        : env.TAVILY_API_KEY?.trim()
+          ? 'tavily'
+          : env.BRAVE_SEARCH_API_KEY?.trim()
+            ? 'brave-api'
+            : 'built-in-free';
       return jsonResponse(
         {
           ok: true,
           providers: getConfiguredProviders(env),
+          webSearchProvider,
         },
         200,
         cors
@@ -840,6 +1356,38 @@ export default {
         ? body.thinkingEffort
         : 'medium';
 
+    // Real Live Web Search Grounding (works 100% free across ALL models — Gemini, Groq, OpenRouter, etc.!)
+    let effectiveSystemPrompt = (body.systemPrompt || '').slice(0, 40000);
+    let useNativeGeminiGoogleSearch = false;
+    if (body.enableWebSearch) {
+      const lastUser = [...body.messages].reverse().find((m) => m.role === 'user');
+      const rawQuery = (lastUser?.content || '').trim();
+      const searchOut = rawQuery
+        ? await performLiveWebSearch(rawQuery, env)
+        : { query: '', results: [], engine: 'none' };
+
+      const todayIso = new Date().toISOString().slice(0, 10);
+      if (searchOut.results.length > 0) {
+        const formattedResults = searchOut.results
+          .map(
+            (r, i) =>
+              `[${i + 1}] ${r.title}\nURL: ${r.url}\nSnippet: ${r.snippet || '(no snippet)'}`
+          )
+          .join('\n\n');
+        effectiveSystemPrompt += `\n\n### Live Web Search Results (Query: "${searchOut.query}", Retrieved: ${todayIso})\n${formattedResults}\n\n### Web Grounding Rules (STRICT)\n- Answer the user's question directly and accurately using the live web search results above.\n- Cite relevant sources inline with clickable Markdown links like [Title](URL), and include a short "Sources" (or "منابع" in Persian) list at the bottom.\n- NEVER invent, guess, or fabricate unrelated people, biographies, or facts that are NOT supported by the search results.\n- If the results refer to multiple people/topics or contain limited info, clearly summarize ONLY what the search results actually show.`;
+        // If only wiki-news returned (DDG blocked on edge IP), also allow Gemini native Google Search to enrich!
+        if (searchOut.engine === 'wiki-news') {
+          useNativeGeminiGoogleSearch = true;
+        }
+      } else {
+        // Only try Gemini native google_search tool if a paid Gemini key is configured (free tier always returns 429)
+        if (env.GEMINI_PAID_API_KEY?.trim()) {
+          useNativeGeminiGoogleSearch = true;
+        }
+        effectiveSystemPrompt += `\n\n### Live Web Search Status (${todayIso})\nLive web search ran for "${searchOut.query}" and returned no verified matching public web results. Be completely honest and say you could not find verified live web results for "${searchOut.query}" (and mention that adding a free Tavily or Serper search key on the server unlocks full Google-grade web search). NEVER invent fake people, fake biographies, or unrelated guesses!`;
+      }
+    }
+
     const isAuto = body.provider === 'auto' || body.modelId === 'auto';
     const candidates: Array<{ provider: ProviderId; modelId: string }> = isAuto
       ? pickAutoCandidates(body.messages, effort, Boolean(body.enableWebSearch), env)
@@ -877,16 +1425,32 @@ export default {
       if (apiKeys.length === 0) continue;
 
       for (const apiKey of apiKeys) {
-        const upstream = await openUpstreamStream({
+        const wantGeminiTool = useNativeGeminiGoogleSearch && c.provider === 'gemini';
+        let upstream = await openUpstreamStream({
           provider: c.provider,
           modelId: c.modelId,
           apiKey,
-          systemPrompt: (body.systemPrompt || '').slice(0, 40000),
+          systemPrompt: effectiveSystemPrompt,
           messages: body.messages,
           thinkingEffort: effort,
-          enableWebSearch: Boolean(body.enableWebSearch),
+          enableWebSearch: wantGeminiTool,
           origin: req.headers.get('Origin') || '',
         });
+
+        // If Gemini native google_search tool failed (e.g. free-tier 429/400), retry the SAME Gemini model without tools instead of dumping onto Groq!
+        if (!upstream.ok && wantGeminiTool && (upstream.status === 400 || upstream.status === 403 || upstream.status === 429)) {
+          await upstream.text().catch(() => '');
+          upstream = await openUpstreamStream({
+            provider: c.provider,
+            modelId: c.modelId,
+            apiKey,
+            systemPrompt: effectiveSystemPrompt,
+            messages: body.messages,
+            thinkingEffort: effort,
+            enableWebSearch: false,
+            origin: req.headers.get('Origin') || '',
+          });
+        }
 
         if (upstream.ok && upstream.body) {
           return new Response(

@@ -474,6 +474,7 @@ async function streamGemini(opts: {
   apiKey: string;
   systemPrompt: string;
   messages: ChatTurnInput[];
+  enableWebSearch?: boolean;
   signal?: AbortSignal;
   onToken: (token: string) => void;
 }): Promise<string> {
@@ -502,15 +503,29 @@ async function streamGemini(opts: {
     };
   });
 
-  const res = await fetch(url, {
+  let res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: opts.systemPrompt }] },
+      ...(opts.enableWebSearch ? { tools: [{ google_search: {} }] } : {}),
       contents,
     }),
     signal: opts.signal,
   });
+
+  // Graceful retry without tools if a free personal Gemini key rejects google_search
+  if (!res.ok && opts.enableWebSearch && (res.status === 400 || res.status === 403 || res.status === 429)) {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: opts.systemPrompt }] },
+        contents,
+      }),
+      signal: opts.signal,
+    });
+  }
 
   if (!res.ok) {
     throw new ProviderHttpError(res.status, await parseError(res));
@@ -798,6 +813,7 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<St
               apiKey: candidate.apiKey,
               systemPrompt,
               messages: compactedMessages,
+              enableWebSearch: Boolean(params.enableWebSearch),
               signal: params.signal,
               onToken: (tok) => {
                 streamedAnyToken = true;

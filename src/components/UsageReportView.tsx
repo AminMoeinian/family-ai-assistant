@@ -174,7 +174,7 @@ export const UsageReportView: React.FC<UsageReportViewProps> = ({
 
   return (
     <div className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--text-primary)] pb-safe">
-      <header className="sticky top-0 z-20 pt-safe bg-[var(--bg-surface)]/92 backdrop-blur-md border-b border-[var(--border-subtle)]">
+      <header className="sticky top-0 z-20 pt-safe bg-[var(--bg-surface)] border-b border-[var(--border-subtle)]">
         <div className="max-w-5xl mx-auto px-3.5 sm:px-6 py-2.5 sm:py-0 sm:h-16 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <button

@@ -326,10 +326,13 @@ export const App: React.FC = () => {
       accumulated = result.text;
 
       if (accumulated.trim()) {
-        const displayModelLabel =
+        const baseModelLabel =
           chosenModel.provider === 'auto' && result.routedModelId
             ? `Auto → ${result.routedModelId}`
-            : chosenModel.friendlyName;
+            : result.routedModelId && result.routedModelId !== chosenModel.modelId
+              ? `${chosenModel.friendlyName} → ${result.routedModelId}`
+              : chosenModel.friendlyName;
+        const displayModelLabel = enableWebSearch ? `${baseModelLabel} · Web` : baseModelLabel;
 
         await addChatMessage(authUser.uid, chatId, {
           role: 'assistant',

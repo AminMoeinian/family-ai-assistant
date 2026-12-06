@@ -216,7 +216,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Sticky Top Header */}
-      <header className="sticky top-0 z-20 pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/92 backdrop-blur-md">
+      <header className="sticky top-0 z-20 pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button

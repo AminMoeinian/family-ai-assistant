@@ -431,7 +431,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       )}
       {/* Top App Bar (Native Mobile + Full Desktop) */}
-      <header className="shrink-0 pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/92 backdrop-blur-md z-10">
+      <header className="shrink-0 pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] z-20">
         <div className="h-14 px-2.5 sm:px-5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 lg:flex-initial">
             <button
@@ -1052,8 +1052,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
             }}
             placeholder={
               activeProject
-                ? `${activeProject.name} — ${t('composerPlaceholder')}`
-                : t('composerPlaceholder')
+                ? `${activeProject.name}…`
+                : lang === 'fa'
+                  ? 'پیام به هارت AI…'
+                  : 'Message Hearth AI…'
             }
             className="w-full px-3 py-2 bg-transparent text-[16px] sm:text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]/70 focus:outline-none resize-none max-h-40 sm:max-h-44"
           />

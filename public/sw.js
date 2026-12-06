@@ -1,6 +1,6 @@
 // Minimal safe PWA Service Worker for Hearth AI
 // Enables mobile "Add to Home Screen" / Install App without caching API or Auth requests.
-const CACHE_NAME = 'hearth-ai-shell-v2';
+const CACHE_NAME = 'hearth-ai-shell-v3';
 
 self.addEventListener('install', () => {
   self.skipWaiting();

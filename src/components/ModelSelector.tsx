@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronDown,
   Sparkles,
@@ -90,6 +91,9 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        // Ignore clicks inside the portaled mobile bottom sheet
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('[data-model-sheet="true"]')) return;
         setOpen(false);
       }
     };
@@ -184,32 +188,38 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         />
       </button>
 
-      {/* Mobile Native Bottom Sheet (< sm) */}
-      {open && (
-        <div className="fixed inset-0 z-50 sm:hidden flex flex-col justify-end">
+      {/* Mobile Native Bottom Sheet (< sm) — Portaled to document.body so header stacking/blur NEVER clips it! */}
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            className="fixed inset-0 bg-black/50 backdrop-blur-[2px] animate-fade-in"
-            onClick={() => setOpen(false)}
-          />
-          <div className="relative z-10 rounded-t-3xl bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] shadow-2xl max-h-[82dvh] flex flex-col animate-sheet-up pb-safe">
-            <div className="w-10 h-1 rounded-full bg-[var(--border-subtle)] mx-auto mt-2.5 mb-1 shrink-0" />
-            <div className="flex items-center justify-between px-4 py-2.5 border-b border-[var(--border-subtle)] shrink-0">
-              <span className="text-sm font-semibold text-[var(--text-primary)]">
-                {isFa ? 'انتخاب مدل هوش مصنوعی' : 'Choose AI Model'}
-              </span>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="w-8 h-8 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
-                aria-label="Close"
-              >
-                <X className="w-4 h-4" />
-              </button>
+            data-model-sheet="true"
+            className="fixed inset-0 z-[100] sm:hidden flex flex-col justify-end"
+          >
+            <div
+              className="fixed inset-0 bg-black/55 animate-fade-in"
+              onClick={() => setOpen(false)}
+            />
+            <div className="relative z-10 rounded-t-3xl bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] shadow-2xl max-h-[82dvh] flex flex-col animate-sheet-up pb-safe">
+              <div className="w-10 h-1 rounded-full bg-[var(--border-subtle)] mx-auto mt-2.5 mb-1 shrink-0" />
+              <div className="flex items-center justify-between px-4 py-2.5 border-b border-[var(--border-subtle)] shrink-0">
+                <span className="text-sm font-semibold text-[var(--text-primary)]">
+                  {isFa ? 'انتخاب مدل هوش مصنوعی' : 'Choose AI Model'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="w-8 h-8 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
+                  aria-label="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto scroll-touch p-3">{renderModelList()}</div>
             </div>
-            <div className="flex-1 overflow-y-auto scroll-touch p-3">{renderModelList()}</div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
 
       {/* Desktop Dropdown Popover (sm+) */}
       {open && (

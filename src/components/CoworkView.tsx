@@ -476,7 +476,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
   return (
     <div className="h-[100dvh] flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden">
       {/* Top Bar */}
-      <header className="shrink-0 pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 backdrop-blur-md z-20">
+      <header className="shrink-0 pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] z-20">
         <div className="h-14 px-2.5 sm:px-5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <button
