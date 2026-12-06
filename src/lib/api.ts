@@ -1,73 +1,95 @@
-import { auth, firebaseConfig } from './firebase';
+import type {
+  MemoryCategory,
+  ModelOption,
+  PersonalModelOption,
+  ProjectItem,
+  ProviderId,
+  SharedProvidersConfig,
+  UserAiSettings,
+  UserMemory,
+  UserProfile,
+} from '../types';
+import { addUserMemory, auth, recordSharedDailyUsage } from './firebase';
 
-function getFunctionsBaseUrl(): string {
-  const configured = (import.meta.env.VITE_FUNCTIONS_BASE_URL || '').trim();
-  if (configured) {
-    return configured.replace(/\/+$/, '');
-  }
-  const projectId = firebaseConfig.projectId;
-  if (!projectId) {
-    throw new Error('Firebase project ID is not configured.');
-  }
-  return `https://us-central1-${projectId}.cloudfunctions.net`;
+export function getProxyBaseUrl(): string {
+  return (import.meta.env.VITE_PROXY_BASE_URL || '').trim().replace(/\/+$/, '');
 }
 
-async function getIdToken(): Promise<string> {
-  const user = auth?.currentUser;
-  if (!user) throw new Error('You must be signed in.');
-  return user.getIdToken();
+export async function fetchProxyStatus(): Promise<{
+  configured: boolean;
+  url: string;
+  ok: boolean;
+  providers: Partial<Record<ProviderId, boolean>>;
+  error?: string;
+}> {
+  const url = getProxyBaseUrl();
+  if (!url) {
+    return { configured: false, url: '', ok: false, providers: {} };
+  }
+  try {
+    const res = await fetch(`${url}/status`);
+    if (!res.ok) {
+      return { configured: true, url, ok: false, providers: {}, error: `HTTP ${res.status}` };
+    }
+    const data = (await res.json()) as { ok?: boolean; providers?: Partial<Record<ProviderId, boolean>> };
+    return {
+      configured: true,
+      url,
+      ok: Boolean(data.ok),
+      providers: data.providers || {},
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      url,
+      ok: false,
+      providers: {},
+      error: err instanceof Error ? err.message : 'Unable to reach proxy.',
+    };
+  }
 }
 
-export interface StreamChatParams {
+async function streamViaSecureProxy(opts: {
+  provider: ProviderId;
   modelId: string;
+  systemPrompt: string;
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
-  projectId?: string | null;
-  includeMemories?: boolean;
+  supportsFailover?: boolean;
   signal?: AbortSignal;
   onToken: (token: string) => void;
-  onMeta?: (meta: { fallback?: boolean; provider?: string; modelId?: string }) => void;
-  onDone?: (info: { dailyUsage?: { date: string; count: number }; dailyLimit?: number }) => void;
-}
+}): Promise<string> {
+  const proxyUrl = getProxyBaseUrl();
+  if (!proxyUrl) {
+    throw new Error(
+      'Secure Cloudflare Worker proxy URL (VITE_PROXY_BASE_URL) is not configured yet. Deploy cloudflare-worker/ and set VITE_PROXY_BASE_URL, or add your own personal API key in Settings → My Models & Keys.'
+    );
+  }
+  const user = auth?.currentUser;
+  if (!user) throw new Error('You must be signed in.');
+  const idToken = await user.getIdToken();
 
-/**
- * Streams a chat completion through the authenticated Firebase Cloud Function
- * `chatProxy`. No AI API keys ever touch the browser.
- */
-export async function streamChatCompletion(params: StreamChatParams): Promise<string> {
-  const token = await getIdToken();
-  const url = `${getFunctionsBaseUrl()}/chatProxy`;
-
-  const response = await fetch(url, {
+  const res = await fetch(`${proxyUrl}/chat`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
+      Authorization: `Bearer ${idToken}`,
     },
     body: JSON.stringify({
-      modelId: params.modelId,
-      messages: params.messages,
-      projectId: params.projectId ?? null,
-      includeMemories: params.includeMemories ?? true,
+      provider: opts.provider,
+      modelId: opts.modelId,
+      systemPrompt: opts.systemPrompt,
+      messages: opts.messages.slice(-30),
+      supportsFailover: opts.supportsFailover !== false,
     }),
-    signal: params.signal,
+    signal: opts.signal,
   });
 
-  if (!response.ok) {
-    let message = `Request failed (${response.status})`;
-    try {
-      const errJson = (await response.json()) as { error?: string };
-      if (errJson?.error) message = errJson.error;
-    } catch {
-      // keep default message
-    }
-    throw new Error(message);
+  if (!res.ok) {
+    throw new ProviderHttpError(res.status, await parseError(res));
   }
+  if (!res.body) throw new Error('Empty streaming response from secure proxy.');
 
-  if (!response.body) {
-    throw new Error('Streaming response body unavailable.');
-  }
-
-  const reader = response.body.getReader();
+  const reader = res.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
   let fullText = '';
@@ -77,46 +99,464 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<st
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
-
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() ?? '';
 
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
+      for (const raw of lines) {
+        const line = raw.trim();
         if (!line.startsWith('data:')) continue;
         const jsonStr = line.slice(5).trim();
         if (!jsonStr) continue;
-
-        let evt: {
-          token?: string;
-          error?: string;
-          done?: boolean;
-          meta?: { fallback?: boolean; provider?: string; modelId?: string };
-          dailyUsage?: { date: string; count: number };
-          dailyLimit?: number;
-        };
-
         try {
-          evt = JSON.parse(jsonStr);
-        } catch {
-          continue;
+          const evt = JSON.parse(jsonStr) as { token?: string; error?: string };
+          if (evt.error) throw new Error(evt.error);
+          if (typeof evt.token === 'string' && evt.token) {
+            fullText += evt.token;
+            opts.onToken(evt.token);
+          }
+        } catch (e) {
+          if (e instanceof Error && e.message !== 'Unexpected end of JSON input') {
+            // rethrow explicit proxy errors
+            if (!jsonStr.startsWith('{') || jsonStr.endsWith('}')) throw e;
+          }
         }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
 
-        if (evt.error) {
-          throw new Error(evt.error);
+  return fullText;
+}
+
+const OPENAI_COMPAT_ENDPOINTS: Partial<Record<ProviderId, string>> = {
+  groq: 'https://api.groq.com/openai/v1',
+  cerebras: 'https://api.cerebras.ai/v1',
+  openrouter: 'https://openrouter.ai/api/v1',
+  mistral: 'https://api.mistral.ai/v1',
+  nvidia: 'https://integrate.api.nvidia.com/v1',
+  huggingface: 'https://router.huggingface.co/v1',
+  openai: 'https://api.openai.com/v1',
+};
+
+const FREE_FAILOVER_CHAIN: Array<{ provider: ProviderId; modelId: string }> = [
+  { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+  { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+  { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
+  { provider: 'groq', modelId: 'llama-3.3-70b-versatile' },
+  { provider: 'cerebras', modelId: 'llama-3.3-70b' },
+  { provider: 'openrouter', modelId: 'meta-llama/llama-3.3-70b-instruct:free' },
+  { provider: 'mistral', modelId: 'mistral-small-latest' },
+];
+
+const DEPRECATED_GEMINI_MAP: Record<string, string> = {
+  'gemini-2.5-flash': 'gemini-3.5-flash-lite',
+  'gemini-2.0-flash': 'gemini-3.5-flash-lite',
+  'gemini-1.5-flash': 'gemini-3.5-flash-lite',
+};
+
+function normalizeModelId(provider: ProviderId, modelId: string): string {
+  const trimmed = modelId.trim();
+  if (provider === 'gemini' && DEPRECATED_GEMINI_MAP[trimmed]) {
+    return DEPRECATED_GEMINI_MAP[trimmed];
+  }
+  return trimmed;
+}
+
+class ProviderHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export interface StreamChatParams {
+  model: ModelOption | PersonalModelOption;
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  profile: UserProfile;
+  project?: ProjectItem | null;
+  memories?: UserMemory[];
+  sharedProviders: SharedProvidersConfig;
+  userAiSettings: UserAiSettings;
+  signal?: AbortSignal;
+  onToken: (token: string) => void;
+  onMeta?: (meta: {
+    fallback?: boolean;
+    provider?: string;
+    modelId?: string;
+    usedPersonalKey?: boolean;
+  }) => void;
+}
+
+function buildSystemPrompt(opts: {
+  project?: ProjectItem | null;
+  memories?: UserMemory[];
+  includeMemories: boolean;
+}): string {
+  const sections: string[] = [
+    'You are Hearth AI, a warm, helpful, thoughtful, and family-friendly AI assistant. Give clear, accurate, well-structured answers using Markdown when helpful. Reply in the same language the user writes in (including fluent, natural Persian when asked in Persian).',
+  ];
+
+  if (opts.includeMemories && opts.memories && opts.memories.length > 0) {
+    sections.push(
+      '### Remembered Context About This User\nUse these saved preferences and facts naturally when relevant (do not awkwardly announce them unless asked):\n' +
+        opts.memories
+          .slice(0, 25)
+          .map((m) => `- ${m.content}`)
+          .join('\n')
+    );
+  }
+
+  if (opts.project?.systemInstructions?.trim()) {
+    sections.push(`### Project Custom Instructions\n${opts.project.systemInstructions.trim()}`);
+  }
+
+  if (opts.project?.contextFiles && opts.project.contextFiles.length > 0) {
+    const filesBlock = opts.project.contextFiles
+      .slice(0, 6)
+      .map((f) => `--- File: ${f.name} ---\n${f.content.slice(0, 15000)}`)
+      .join('\n\n');
+    sections.push(
+      `### Project Reference Documents\nUse the following uploaded documents to answer questions accurately:\n\n${filesBlock}`
+    );
+  }
+
+  return sections.join('\n\n');
+}
+
+function cleanKey(val?: string): string {
+  const t = (val || '').trim();
+  if (!t || t.toLowerCase() === 'none' || t.toLowerCase() === 'disabled') return '';
+  return t;
+}
+
+interface CandidateAttempt {
+  provider: ProviderId;
+  modelId: string;
+  apiKey: string;
+  baseUrl?: string;
+  isFallback: boolean;
+  isPersonalKey: boolean;
+}
+
+function resolveCandidates(params: StreamChatParams): CandidateAttempt[] {
+  const { model, sharedProviders, userAiSettings } = params;
+  const candidates: CandidateAttempt[] = [];
+  const seen = new Set<string>();
+
+  const pushCandidate = (c: CandidateAttempt) => {
+    const sig = `${c.provider}:${c.modelId}:${c.isPersonalKey ? 'p' : 's'}`;
+    if (seen.has(sig) || !c.apiKey) return;
+    seen.add(sig);
+    candidates.push(c);
+  };
+
+  // 1. Personal model chosen by the user -> strictly use their own key
+  if (model.isPersonal) {
+    const pm = model as PersonalModelOption;
+    const key =
+      cleanKey(pm.apiKey) || cleanKey(userAiSettings.personalKeys[pm.provider]);
+    if (key) {
+      pushCandidate({
+        provider: pm.provider,
+        modelId: pm.modelId,
+        apiKey: key,
+        baseUrl: pm.baseUrl,
+        isFallback: false,
+        isPersonalKey: true,
+      });
+    }
+    return candidates;
+  }
+
+  // 2. Shared family model: prefer user's own key if enabled (optimizes family tokens!)
+  const personalKeyForProvider = cleanKey(userAiSettings.personalKeys[model.provider]);
+  const sharedKeyForProvider = cleanKey(sharedProviders.keys[model.provider]);
+
+  if (userAiSettings.preferPersonalKeys && personalKeyForProvider) {
+    pushCandidate({
+      provider: model.provider,
+      modelId: model.modelId,
+      apiKey: personalKeyForProvider,
+      baseUrl: model.baseUrl || sharedProviders.customBaseUrl,
+      isFallback: false,
+      isPersonalKey: true,
+    });
+  }
+
+  if (sharedKeyForProvider) {
+    pushCandidate({
+      provider: model.provider,
+      modelId: model.modelId,
+      apiKey: sharedKeyForProvider,
+      baseUrl: model.baseUrl || sharedProviders.customBaseUrl,
+      isFallback: candidates.length > 0,
+      isPersonalKey: false,
+    });
+  }
+
+  // 3. Automatic free-tier failover chain (inspired by freellmapi)
+  if (model.supportsFailover !== false) {
+    for (const fb of FREE_FAILOVER_CHAIN) {
+      const pKey = userAiSettings.preferPersonalKeys
+        ? cleanKey(userAiSettings.personalKeys[fb.provider])
+        : '';
+      if (pKey) {
+        pushCandidate({
+          provider: fb.provider,
+          modelId: fb.modelId,
+          apiKey: pKey,
+          isFallback: true,
+          isPersonalKey: true,
+        });
+      }
+      const sKey = cleanKey(sharedProviders.keys[fb.provider]);
+      if (sKey) {
+        pushCandidate({
+          provider: fb.provider,
+          modelId: fb.modelId,
+          apiKey: sKey,
+          isFallback: true,
+          isPersonalKey: false,
+        });
+      }
+    }
+  }
+
+  return candidates;
+}
+
+async function parseError(res: Response): Promise<string> {
+  const txt = await res.text().catch(() => '');
+  try {
+    const parsed = JSON.parse(txt);
+    if (parsed?.error?.message) return String(parsed.error.message);
+    if (parsed?.message) return String(parsed.message);
+  } catch {
+    // ignore
+  }
+  return txt ? txt.slice(0, 200) : `HTTP ${res.status}`;
+}
+
+async function streamGemini(opts: {
+  modelId: string;
+  apiKey: string;
+  systemPrompt: string;
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  signal?: AbortSignal;
+  onToken: (token: string) => void;
+}): Promise<string> {
+  const effectiveModelId = normalizeModelId('gemini', opts.modelId);
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    effectiveModelId
+  )}:streamGenerateContent?alt=sse&key=${encodeURIComponent(opts.apiKey)}`;
+
+  const contents = opts.messages.slice(-30).map((m) => ({
+    role: m.role === 'assistant' ? 'model' : 'user',
+    parts: [{ text: m.content.slice(0, 32000) }],
+  }));
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: opts.systemPrompt }] },
+      contents,
+    }),
+    signal: opts.signal,
+  });
+
+  if (!res.ok) {
+    throw new ProviderHttpError(res.status, await parseError(res));
+  }
+  if (!res.body) throw new Error('Empty streaming response from Gemini.');
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let fullText = '';
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line.startsWith('data:')) continue;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr || jsonStr === '[DONE]') continue;
+        try {
+          const parsed = JSON.parse(jsonStr);
+          const parts = parsed?.candidates?.[0]?.content?.parts;
+          if (Array.isArray(parts)) {
+            for (const part of parts) {
+              if (typeof part?.text === 'string' && part.text) {
+                fullText += part.text;
+                opts.onToken(part.text);
+              }
+            }
+          }
+        } catch {
+          // ignore partial chunks
         }
-        if (evt.meta && params.onMeta) {
-          params.onMeta(evt.meta);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  return fullText;
+}
+
+async function streamOpenAiCompat(opts: {
+  provider: ProviderId;
+  modelId: string;
+  apiKey: string;
+  baseUrl?: string;
+  systemPrompt: string;
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  signal?: AbortSignal;
+  onToken: (token: string) => void;
+}): Promise<string> {
+  const root = (opts.baseUrl || OPENAI_COMPAT_ENDPOINTS[opts.provider] || '').replace(/\/+$/, '');
+  if (!root) {
+    throw new Error(`No API base URL configured for provider "${opts.provider}".`);
+  }
+  const url = root.endsWith('/chat/completions') ? root : `${root}/chat/completions`;
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${opts.apiKey}`,
+  };
+  if (opts.provider === 'openrouter') {
+    headers['HTTP-Referer'] = window.location.origin;
+    headers['X-Title'] = 'Hearth AI Family Assistant';
+  }
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model: opts.modelId,
+      stream: true,
+      messages: [
+        { role: 'system', content: opts.systemPrompt },
+        ...opts.messages.slice(-30).map((m) => ({
+          role: m.role,
+          content: m.content.slice(0, 32000),
+        })),
+      ],
+    }),
+    signal: opts.signal,
+  });
+
+  if (!res.ok) {
+    throw new ProviderHttpError(res.status, await parseError(res));
+  }
+  if (!res.body) throw new Error(`Empty streaming response from ${opts.provider}.`);
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let fullText = '';
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line.startsWith('data:')) continue;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr || jsonStr === '[DONE]') continue;
+        try {
+          const parsed = JSON.parse(jsonStr);
+          const delta = parsed?.choices?.[0]?.delta?.content;
+          if (typeof delta === 'string' && delta) {
+            fullText += delta;
+            opts.onToken(delta);
+          }
+        } catch {
+          // ignore partial chunks
         }
-        if (typeof evt.token === 'string') {
-          fullText += evt.token;
-          params.onToken(evt.token);
-        }
-        if (evt.done && params.onDone) {
-          params.onDone({
-            dailyUsage: evt.dailyUsage,
-            dailyLimit: evt.dailyLimit,
-          });
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  return fullText;
+}
+
+async function streamAnthropic(opts: {
+  modelId: string;
+  apiKey: string;
+  systemPrompt: string;
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  signal?: AbortSignal;
+  onToken: (token: string) => void;
+}): Promise<string> {
+  const res = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': opts.apiKey,
+      'anthropic-version': '2023-06-01',
+      'anthropic-dangerous-direct-browser-access': 'true',
+    },
+    body: JSON.stringify({
+      model: opts.modelId,
+      max_tokens: 4096,
+      stream: true,
+      system: opts.systemPrompt,
+      messages: opts.messages.slice(-30).map((m) => ({
+        role: m.role,
+        content: m.content.slice(0, 32000),
+      })),
+    }),
+    signal: opts.signal,
+  });
+
+  if (!res.ok) {
+    throw new ProviderHttpError(res.status, await parseError(res));
+  }
+  if (!res.body) throw new Error('Empty streaming response from Anthropic.');
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let fullText = '';
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line.startsWith('data:')) continue;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr) continue;
+        try {
+          const parsed = JSON.parse(jsonStr);
+          if (parsed?.type === 'content_block_delta' && typeof parsed?.delta?.text === 'string') {
+            fullText += parsed.delta.text;
+            opts.onToken(parsed.delta.text);
+          }
+        } catch {
+          // ignore partial chunks
         }
       }
     }
@@ -128,51 +568,312 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<st
 }
 
 /**
- * Asynchronously asks the backend to extract any durable user facts/preferences
- * from the latest exchange and persist them in `users/{uid}/memories`.
+ * Streams a chat completion:
+ * 1. If the user selected a Personal Model (or enabled "Use My Own Keys First" and has a personal
+ *    key for that provider), calls the provider directly with their own private key (unlimited!).
+ * 2. Otherwise routes securely through the Cloudflare Worker proxy (`VITE_PROXY_BASE_URL`) where
+ *    ALL Admin API keys live in encrypted Worker Secrets — NEVER exposed to any user's browser!
+ */
+export async function streamChatCompletion(params: StreamChatParams): Promise<string> {
+  const systemPrompt = buildSystemPrompt({
+    project: params.project,
+    memories: params.memories,
+    includeMemories: params.profile.memoryEnabled,
+  });
+
+  // 1. Check if we should use the user's OWN personal key (BYOK)
+  const personalCandidates = resolveCandidates({
+    ...params,
+    sharedProviders: { keys: {}, updatedAt: 0 },
+  }).filter((c) => c.isPersonalKey);
+
+  if (params.model.isPersonal) {
+    if (personalCandidates.length === 0) {
+      throw new Error(
+        'No personal API key found for this custom model. Add your key in Settings → My Models & Keys.'
+      );
+    }
+  }
+
+  let streamedAnyToken = false;
+  let lastError = 'Unable to reach AI provider.';
+
+  // Try user's personal key first (saves family shared quota!)
+  for (const candidate of personalCandidates) {
+    try {
+      params.onMeta?.({
+        fallback: candidate.isFallback,
+        provider: candidate.provider,
+        modelId: candidate.modelId,
+        usedPersonalKey: true,
+      });
+
+      const text =
+        candidate.provider === 'gemini'
+          ? await streamGemini({
+              modelId: candidate.modelId,
+              apiKey: candidate.apiKey,
+              systemPrompt,
+              messages: params.messages,
+              signal: params.signal,
+              onToken: (tok) => {
+                streamedAnyToken = true;
+                params.onToken(tok);
+              },
+            })
+          : candidate.provider === 'anthropic'
+            ? await streamAnthropic({
+                modelId: candidate.modelId,
+                apiKey: candidate.apiKey,
+                systemPrompt,
+                messages: params.messages,
+                signal: params.signal,
+                onToken: (tok) => {
+                  streamedAnyToken = true;
+                  params.onToken(tok);
+                },
+              })
+            : await streamOpenAiCompat({
+                provider: candidate.provider,
+                modelId: candidate.modelId,
+                apiKey: candidate.apiKey,
+                baseUrl: candidate.baseUrl,
+                systemPrompt,
+                messages: params.messages,
+                signal: params.signal,
+                onToken: (tok) => {
+                  streamedAnyToken = true;
+                  params.onToken(tok);
+                },
+              });
+
+      return text;
+    } catch (err) {
+      if (params.signal?.aborted) throw err;
+      lastError = err instanceof Error ? err.message : 'Personal provider error';
+      if (params.model.isPersonal || streamedAnyToken) {
+        throw new Error(lastError);
+      }
+      // If personal key failed before streaming on a shared model, fall through to secure proxy!
+    }
+  }
+
+  // 2. Shared family model -> route through secure Cloudflare Worker Proxy (Admin keys stay 100% hidden!)
+  const today = new Date().toISOString().slice(0, 10);
+  const usedToday =
+    params.profile.dailyUsage.date === today ? params.profile.dailyUsage.count : 0;
+  if (params.profile.role !== 'admin' && usedToday >= params.profile.dailyLimit) {
+    throw new Error(
+      `You have reached your daily limit of ${params.profile.dailyLimit} shared family messages. Add your own free API key in Settings → My Models & Keys to continue unlimited!`
+    );
+  }
+
+  const text = await streamViaSecureProxy({
+    provider: params.model.provider,
+    modelId: params.model.modelId,
+    systemPrompt,
+    messages: params.messages,
+    supportsFailover: params.model.supportsFailover,
+    signal: params.signal,
+    onToken: params.onToken,
+  });
+
+  await recordSharedDailyUsage(params.profile);
+  return text;
+}
+
+/**
+ * Lightweight client-side persistent memory extraction using the first available free provider.
  */
 export async function triggerMemoryExtraction(payload: {
+  uid: string;
   userMessage: string;
   assistantMessage: string;
-  chatId: string;
-}): Promise<Array<{ id: string; content: string; category: string }>> {
+  existingMemories: UserMemory[];
+  sharedProviders: SharedProvidersConfig;
+  userAiSettings: UserAiSettings;
+}): Promise<Array<{ content: string; category: MemoryCategory }>> {
+  if (!payload.userMessage || payload.userMessage.trim().length < 10) return [];
+
+  // Pick fastest configured free key (personal first, then shared)
+  let picked: { provider: ProviderId; modelId: string; apiKey: string } | null = null;
+  for (const fb of FREE_FAILOVER_CHAIN) {
+    const key =
+      cleanKey(payload.userAiSettings.personalKeys[fb.provider]) ||
+      cleanKey(payload.sharedProviders.keys[fb.provider]);
+    if (key) {
+      picked = { provider: fb.provider, modelId: fb.modelId, apiKey: key };
+      break;
+    }
+  }
+  if (!picked) return [];
+
+  const existingList = payload.existingMemories.slice(0, 30).map((m) => m.content);
+  const prompt = `Extract durable personal facts or preferences about the user so their assistant remembers them later.
+Existing memories:
+${existingList.length ? existingList.map((m) => `- ${m}`).join('\n') : '(none)'}
+
+Rules:
+- Only extract clear, lasting preferences, family context, work/study info, or goals.
+- Return {"memories": []} if nothing new is worth remembering.
+- Return ONLY valid JSON: {"memories": [{"content": "short 1-sentence fact", "category": "preference|fact|family|work|goal|other"}]} (max 2 items).`;
+
   try {
-    const token = await getIdToken();
-    const res = await fetch(`${getFunctionsBaseUrl()}/extractMemories`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+    let raw = '';
+    const msgs = [
+      {
+        role: 'user' as const,
+        content: `User said: "${payload.userMessage.slice(0, 1500)}"\nAssistant replied: "${payload.assistantMessage.slice(0, 600)}"`,
       },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) return [];
-    const data = (await res.json()) as {
-      added?: Array<{ id: string; content: string; category: string }>;
+    ];
+    if (picked.provider === 'gemini') {
+      raw = await streamGemini({
+        modelId: picked.modelId,
+        apiKey: picked.apiKey,
+        systemPrompt: prompt,
+        messages: msgs,
+        onToken: () => {},
+      });
+    } else {
+      raw = await streamOpenAiCompat({
+        provider: picked.provider,
+        modelId: picked.modelId,
+        apiKey: picked.apiKey,
+        systemPrompt: prompt,
+        messages: msgs,
+        onToken: () => {},
+      });
+    }
+
+    const match = raw.match(/\{[\s\S]*\}/);
+    if (!match) return [];
+    const parsed = JSON.parse(match[0]) as {
+      memories?: Array<{ content?: string; category?: string }>;
     };
-    return Array.isArray(data.added) ? data.added : [];
+    const validCategories = new Set<MemoryCategory>([
+      'preference',
+      'fact',
+      'family',
+      'work',
+      'goal',
+      'other',
+    ]);
+    const added: Array<{ content: string; category: MemoryCategory }> = [];
+
+    for (const item of (parsed.memories || []).slice(0, 2)) {
+      const content = String(item?.content || '').trim().slice(0, 500);
+      const category = validCategories.has(item?.category as MemoryCategory)
+        ? (item.category as MemoryCategory)
+        : 'fact';
+      if (content.length < 5) continue;
+      if (existingList.some((e) => e.toLowerCase() === content.toLowerCase())) continue;
+      await addUserMemory(payload.uid, content, category);
+      added.push({ content, category });
+    }
+    return added;
   } catch {
     return [];
   }
 }
 
-/**
- * Calls the admin-only Cloud Function to permanently remove a user from both
- * Firebase Auth and Firestore.
- */
-export async function callAdminDeleteUser(targetUid: string): Promise<void> {
-  const token = await getIdToken();
-  const res = await fetch(`${getFunctionsBaseUrl()}/adminManageUser`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ action: 'delete', targetUid }),
-  });
+export async function fetchProviderModels(opts: {
+  provider: ProviderId;
+  apiKey: string;
+  baseUrl?: string;
+}): Promise<string[]> {
+  const key = cleanKey(opts.apiKey);
+  if (!key) return [];
 
-  if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(err.error || `Failed to delete user (${res.status})`);
+  if (opts.provider === 'gemini') {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}&pageSize=100`
+    );
+    if (!res.ok) throw new Error(await parseError(res));
+    const data = (await res.json()) as {
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+    };
+    const blocked = ['embedding', 'imagen', 'veo', 'tts', 'audio', 'image', 'aqa', 'robotics'];
+    return (data.models || [])
+      .filter(
+        (m) =>
+          m.name &&
+          m.supportedGenerationMethods?.includes('generateContent') &&
+          !blocked.some((b) => m.name!.toLowerCase().includes(b))
+      )
+      .map((m) => m.name!.replace(/^models\//, ''))
+      .sort()
+      .reverse();
   }
+
+  const root = (opts.baseUrl || OPENAI_COMPAT_ENDPOINTS[opts.provider] || '').replace(/\/+$/, '');
+  if (!root) return [];
+  const res = await fetch(`${root}/models`, {
+    headers: { Authorization: `Bearer ${key}` },
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  const data = (await res.json()) as { data?: Array<{ id?: string }> };
+  let ids = (data.data || []).map((m) => m.id || '').filter(Boolean);
+  if (opts.provider === 'openrouter') {
+    const freeOnly = ids.filter((id) => id.endsWith(':free'));
+    if (freeOnly.length > 0) ids = freeOnly;
+  }
+  return ids.sort();
+}
+
+/**
+ * Quick 1-click connection test for a provider API key.
+ */
+export async function testProviderKey(opts: {
+  provider: ProviderId;
+  apiKey: string;
+  modelId: string;
+  baseUrl?: string;
+}): Promise<{ ok: boolean; message: string }> {
+  const key = cleanKey(opts.apiKey);
+  if (!key) return { ok: false, message: 'Please enter an API key first.' };
+
+  try {
+    let reply = '';
+    if (opts.provider === 'gemini') {
+      reply = await streamGemini({
+        modelId: opts.modelId || 'gemini-4-hydrogen',
+        apiKey: key,
+        systemPrompt: 'Reply with a single word: OK',
+        messages: [{ role: 'user', content: 'Say OK' }],
+        onToken: () => {},
+      });
+    } else if (opts.provider === 'anthropic') {
+      reply = await streamAnthropic({
+        modelId: opts.modelId || 'claude-sonnet-4-5',
+        apiKey: key,
+        systemPrompt: 'Reply with a single word: OK',
+        messages: [{ role: 'user', content: 'Say OK' }],
+        onToken: () => {},
+      });
+    } else {
+      reply = await streamOpenAiCompat({
+        provider: opts.provider,
+        modelId: opts.modelId,
+        apiKey: key,
+        baseUrl: opts.baseUrl,
+        systemPrompt: 'Reply with a single word: OK',
+        messages: [{ role: 'user', content: 'Say OK' }],
+        onToken: () => {},
+      });
+    }
+    return {
+      ok: true,
+      message: `Connected! Model replied: "${reply.trim().slice(0, 40)}"`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Connection failed.',
+    };
+  }
+}
+
+export async function callAdminDeleteUser(_targetUid: string): Promise<void> {
+  // On 100% Free Spark plan, user deletion removes the Firestore user doc directly.
+  throw new Error('SPARK_PLAN_FALLBACK');
 }

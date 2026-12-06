@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ChatThread, ProjectItem, UserProfile } from '../types';
+import { useI18n } from '../i18n';
 
 interface SidebarProps {
   profile: UserProfile;
@@ -56,6 +57,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenAdmin,
   onSignOut,
 }) => {
+  const { t } = useI18n();
   const [search, setSearch] = useState('');
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -195,18 +197,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-sm font-medium shadow-2xs transition-colors cursor-pointer"
         >
           <Plus className="w-4 h-4" />
-          New Chat
+          {t('newChat')}
         </button>
 
         {/* Search */}
         <div className="relative">
-          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
+          <Search className="w-3.5 h-3.5 absolute start-3 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search chats..."
-            className="w-full pl-8.5 pr-3 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]/70 focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/25"
+            placeholder={t('searchChats')}
+            className="w-full ps-8.5 pe-3 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]/70 focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/25"
           />
         </div>
       </div>
@@ -217,7 +219,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div>
           <div className="flex items-center justify-between px-2 mb-1.5">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-              Projects & Folders
+              {t('projects')}
             </span>
             <button
               type="button"
@@ -324,11 +326,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Recent Unfiled Chats */}
         <div>
           <div className="px-2 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-            Recent Chats
+            {t('recentChats')}
           </div>
           {unfiledChats.length === 0 ? (
             <p className="px-2.5 text-xs text-[var(--text-secondary)]/80">
-              {search ? 'No matching chats.' : 'Your conversations will appear here.'}
+              {search ? '—' : t('noChatsYet')}
             </p>
           ) : (
             <div className="space-y-0.5">{unfiledChats.map(renderChatRow)}</div>
@@ -341,7 +343,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {profile.role !== 'admin' && (
           <div className="px-2.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
             <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)] mb-1">
-              <span>Daily messages</span>
+              <span>{t('dailyQuota')}</span>
               <span className="font-medium text-[var(--text-primary)]">
                 {usedToday} / {profile.dailyLimit}
               </span>
@@ -366,7 +368,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <span className="inline-flex items-center gap-2">
               <Shield className="w-4 h-4 text-[var(--accent)]" />
-              Admin Panel
+              {t('adminPanel')}
             </span>
             {pendingCount > 0 && (
               <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
@@ -396,7 +398,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={onOpenSettings}
               className="p-2 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
-              title="Settings & Memory"
+              title={t('settingsAndMemory')}
             >
               <Settings className="w-4 h-4" />
             </button>
@@ -404,7 +406,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={onSignOut}
               className="p-2 rounded-lg text-[var(--text-secondary)] hover:text-red-500 hover:bg-[var(--bg-surface)] cursor-pointer"
-              title="Sign Out"
+              title={t('signOut')}
             >
               <LogOut className="w-4 h-4" />
             </button>

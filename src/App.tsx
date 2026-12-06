@@ -6,6 +6,8 @@ import type {
   ChatThread,
   ModelOption,
   ProjectItem,
+  SharedProvidersConfig,
+  UserAiSettings,
   UserMemory,
   UserProfile,
 } from './types';
@@ -14,6 +16,8 @@ import {
   createChatThread,
   deleteChatThread,
   deleteProject,
+  EMPTY_SHARED_PROVIDERS,
+  EMPTY_USER_AI_SETTINGS,
   ensureUserProfileExists,
   saveProject,
   signOutUser,
@@ -24,6 +28,8 @@ import {
   subscribeMessages,
   subscribeModelsConfig,
   subscribeProjects,
+  subscribeSharedProviders,
+  subscribeUserAiSettings,
   subscribeUserProfile,
   updateChatThread,
 } from './lib/firebase';
@@ -56,6 +62,10 @@ export const App: React.FC = () => {
   const [chats, setChats] = useState<ChatThread[]>([]);
   const [memories, setMemories] = useState<UserMemory[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [sharedProviders, setSharedProviders] =
+    useState<SharedProvidersConfig>(EMPTY_SHARED_PROVIDERS);
+  const [userAiSettings, setUserAiSettings] =
+    useState<UserAiSettings>(EMPTY_USER_AI_SETTINGS);
 
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
@@ -128,12 +138,16 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!authUser || !isApproved) return;
     const unsubModels = subscribeModelsConfig(setModels);
+    const unsubShared = subscribeSharedProviders(setSharedProviders);
+    const unsubUserAi = subscribeUserAiSettings(authUser.uid, setUserAiSettings);
     const unsubProjects = subscribeProjects(authUser.uid, setProjects);
     const unsubChats = subscribeChats(authUser.uid, setChats);
     const unsubMemories = subscribeMemories(authUser.uid, setMemories);
 
     return () => {
       unsubModels();
+      unsubShared();
+      unsubUserAi();
       unsubProjects();
       unsubChats();
       unsubMemories();
@@ -159,9 +173,10 @@ export const App: React.FC = () => {
   }, [authUser, isApproved, activeChatId]);
 
   const visibleModels = useMemo(() => {
-    const enabled = models.filter((m) => m.enabled);
-    return enabled.length > 0 ? enabled : models;
-  }, [models]);
+    const enabledShared = models.filter((m) => m.enabled);
+    const base = enabledShared.length > 0 ? enabledShared : models;
+    return [...base, ...userAiSettings.personalModels];
+  }, [models, userAiSettings.personalModels]);
 
   useEffect(() => {
     if (!visibleModels.some((m) => m.id === selectedModelId) && visibleModels[0]) {
@@ -209,11 +224,15 @@ export const App: React.FC = () => {
 
     let accumulated = '';
     try {
+      const targetProject = projectId ? projects.find((p) => p.id === projectId) || null : null;
       accumulated = await streamChatCompletion({
-        modelId: chosenModel.id,
+        model: chosenModel,
         messages: history,
-        projectId,
-        includeMemories: profile.memoryEnabled,
+        profile,
+        project: targetProject,
+        memories,
+        sharedProviders,
+        userAiSettings,
         signal: controller.signal,
         onToken: (token) => {
           setStreamingText((prev) => prev + token);
@@ -235,12 +254,15 @@ export const App: React.FC = () => {
           modelId: chosenModel.id,
         });
 
-        // Fire-and-forget persistent memory extraction
+        // Fire-and-forget persistent memory extraction (runs client-side on Spark!)
         if (profile.memoryEnabled) {
           triggerMemoryExtraction({
+            uid: authUser.uid,
             userMessage: latestUserPrompt,
             assistantMessage: accumulated,
-            chatId,
+            existingMemories: memories,
+            sharedProviders,
+            userAiSettings,
           }).then((added) => {
             if (added.length > 0) {
               setMemoryToast(`Remembered: "${added[0].content}"`);
@@ -367,6 +389,7 @@ export const App: React.FC = () => {
         currentAdmin={profile}
         users={allUsers}
         models={models}
+        sharedProviders={sharedProviders}
         onBackToChat={() => navigateTo('chat')}
       />
     );
@@ -457,6 +480,7 @@ export const App: React.FC = () => {
         <SettingsModal
           profile={profile}
           memories={memories}
+          userAiSettings={userAiSettings}
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
           onClose={() => setSettingsOpen(false)}

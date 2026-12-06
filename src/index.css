@@ -31,14 +31,22 @@
   body,
   #root {
     height: 100%;
-    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    height: 100dvh;
+    font-family: 'Plus Jakarta Sans', 'Vazirmatn', -apple-system, BlinkMacSystemFont, sans-serif;
     background-color: var(--bg-canvas);
     color: var(--text-primary);
+  }
+
+  html[lang="fa"],
+  html[lang="fa"] body,
+  html[lang="fa"] #root,
+  html[lang="fa"] .font-serif-display {
+    font-family: 'Vazirmatn', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
   }
 }
 
 .font-serif-display {
-  font-family: 'Newsreader', Georgia, serif;
+  font-family: 'Newsreader', 'Vazirmatn', Georgia, serif;
 }
 
 .font-mono-code {
@@ -96,7 +104,7 @@
 .ai-markdown ul,
 .ai-markdown ol {
   margin: 0.6em 0 0.9em;
-  padding-left: 1.4em;
+  padding-inline-start: 1.4em;
 }
 
 .ai-markdown ul { list-style-type: disc; }
@@ -107,11 +115,17 @@
 }
 
 .ai-markdown blockquote {
-  border-left: 3px solid var(--accent);
-  padding-left: 0.9rem;
+  border-inline-start: 3px solid var(--accent);
+  padding-inline-start: 0.9rem;
   margin: 0.85em 0;
   color: var(--text-secondary);
   font-style: italic;
+}
+
+.ai-markdown pre,
+.ai-markdown code {
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 .ai-markdown table {
@@ -127,7 +141,7 @@
 .ai-markdown td {
   border: 1px solid var(--border-subtle);
   padding: 0.5rem 0.75rem;
-  text-align: left;
+  text-align: start;
 }
 
 .ai-markdown th {

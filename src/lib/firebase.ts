@@ -35,7 +35,11 @@ import type {
   ChatThread,
   MemoryCategory,
   ModelOption,
+  PersonalModelOption,
   ProjectItem,
+  SharedProviderKeys,
+  SharedProvidersConfig,
+  UserAiSettings,
   UserMemory,
   UserProfile,
   UserStatus,
@@ -547,4 +551,145 @@ export async function adminUpdateUser(
 
 export async function adminDeleteUserDocOnly(targetUid: string): Promise<void> {
   await deleteDoc(doc(requireDb(), 'users', targetUid));
+}
+
+// =============================================================================
+// Admin Shared Free-Tier Providers (`config/shared_providers` — approved-only)
+// =============================================================================
+
+export const EMPTY_SHARED_PROVIDERS: SharedProvidersConfig = {
+  keys: {},
+  customBaseUrl: '',
+  updatedAt: 0,
+};
+
+export function subscribeSharedProviders(
+  callback: (config: SharedProvidersConfig) => void
+): () => void {
+  const ref = doc(requireDb(), 'config', 'shared_providers');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        callback(EMPTY_SHARED_PROVIDERS);
+        return;
+      }
+      const data = snap.data();
+      const rawKeys = (data.keys || {}) as Record<string, unknown>;
+      const cleanKeys: SharedProviderKeys = {};
+      for (const [k, v] of Object.entries(rawKeys)) {
+        if (typeof v === 'string' && v.trim()) {
+          cleanKeys[k as keyof SharedProviderKeys] = v.trim();
+        }
+      }
+      callback({
+        keys: cleanKeys,
+        customBaseUrl: typeof data.customBaseUrl === 'string' ? data.customBaseUrl : '',
+        updatedAt: toMillis(data.updatedAt),
+      });
+    },
+    () => callback(EMPTY_SHARED_PROVIDERS)
+  );
+}
+
+export async function saveSharedProviders(
+  keys: SharedProviderKeys,
+  customBaseUrl = ''
+): Promise<void> {
+  const cleanKeys: Record<string, string> = {};
+  for (const [k, v] of Object.entries(keys)) {
+    if (typeof v === 'string' && v.trim()) {
+      cleanKeys[k] = v.trim();
+    }
+  }
+  await setDoc(doc(requireDb(), 'config', 'shared_providers'), {
+    keys: cleanKeys,
+    customBaseUrl: customBaseUrl.trim().slice(0, 300),
+    updatedAt: Date.now(),
+  });
+}
+
+// =============================================================================
+// Per-User Private BYOK AI Settings (`users/{uid}/private/ai_settings`)
+// Strictly owner-only in Firestore rules — even admins cannot read these.
+// =============================================================================
+
+export const EMPTY_USER_AI_SETTINGS: UserAiSettings = {
+  personalKeys: {},
+  personalModels: [],
+  preferPersonalKeys: true,
+  updatedAt: 0,
+};
+
+export function subscribeUserAiSettings(
+  uid: string,
+  callback: (settings: UserAiSettings) => void
+): () => void {
+  const ref = doc(requireDb(), 'users', uid, 'private', 'ai_settings');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        callback(EMPTY_USER_AI_SETTINGS);
+        return;
+      }
+      const data = snap.data();
+      const rawKeys = (data.personalKeys || {}) as Record<string, unknown>;
+      const cleanKeys: SharedProviderKeys = {};
+      for (const [k, v] of Object.entries(rawKeys)) {
+        if (typeof v === 'string' && v.trim()) {
+          cleanKeys[k as keyof SharedProviderKeys] = v.trim();
+        }
+      }
+      const rawModels = Array.isArray(data.personalModels)
+        ? (data.personalModels as PersonalModelOption[])
+        : [];
+      callback({
+        personalKeys: cleanKeys,
+        personalModels: rawModels.map((m) => ({ ...m, isPersonal: true })),
+        preferPersonalKeys: data.preferPersonalKeys !== false,
+        updatedAt: toMillis(data.updatedAt),
+      });
+    },
+    () => callback(EMPTY_USER_AI_SETTINGS)
+  );
+}
+
+export async function saveUserAiSettings(
+  uid: string,
+  settings: Omit<UserAiSettings, 'updatedAt'>
+): Promise<void> {
+  const cleanKeys: Record<string, string> = {};
+  for (const [k, v] of Object.entries(settings.personalKeys)) {
+    if (typeof v === 'string' && v.trim()) {
+      cleanKeys[k] = v.trim();
+    }
+  }
+  await setDoc(doc(requireDb(), 'users', uid, 'private', 'ai_settings'), {
+    personalKeys: cleanKeys,
+    personalModels: settings.personalModels.slice(0, 20),
+    preferPersonalKeys: Boolean(settings.preferPersonalKeys),
+    updatedAt: Date.now(),
+  });
+}
+
+/**
+ * Increments the user's daily shared-usage counter on Firebase Spark plan.
+ * Matches the strict Firestore rule allowing +1 on same UTC day or reset to 1 on a new UTC day.
+ */
+export async function recordSharedDailyUsage(profile: UserProfile): Promise<void> {
+  const today = todayUtc();
+  const isSameDay = profile.dailyUsage.date === today;
+  const nextCount = isSameDay ? profile.dailyUsage.count + 1 : 1;
+  if (profile.role !== 'admin' && isSameDay && profile.dailyUsage.count >= profile.dailyLimit) {
+    throw new Error(
+      `You have reached your daily limit of ${profile.dailyLimit} shared family messages. Add your own free API key in Settings → My Models & Keys to continue unlimited, or wait until tomorrow (UTC).`
+    );
+  }
+  await updateDoc(doc(requireDb(), 'users', profile.uid), {
+    dailyUsage: { date: today, count: nextCount },
+    lastLoginAt: serverTimestamp(),
+  }).catch(() => {
+    // Non-blocking if concurrent tab already updated
+  });
 }

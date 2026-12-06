@@ -10,17 +10,27 @@ rules_version = '2';
 //    - Users CANNOT access chats, projects, memories, or model configs until
 //      an admin changes their status to 'approved'.
 // 2. Privilege Escalation Prevention:
-//    - Users can NEVER modify their own `role`, `status`, `dailyLimit`, or
-//      `dailyUsage` fields. Only admins (`role == 'admin'`) can approve,
-//      suspend, or adjust quotas for users.
+//    - Users can NEVER modify their own `role`, `status`, `dailyLimit`,
+//      `createdAt`, or `email` fields. Only admins (`role == 'admin'`) can
+//      approve, suspend, or adjust quotas for users.
+//    - Approved users may only advance their own `dailyUsage` monotonically
+//      (+1 on the same UTC date within `dailyLimit`, or reset to 1 on a
+//      strictly newer `YYYY-MM-DD` date) to support Spark-plan tracking.
 // 3. Strict Ownership Isolation:
 //    - Approved users can ONLY read/write their own subcollections
-//      (`users/{uid}/chats`, `users/{uid}/projects`, `users/{uid}/memories`).
-//    - Even admins cannot read other family members' private chats or memories.
-// 4. Zero Secrets in Firestore:
-//    - `config/models` stores only public-safe model metadata (friendly name,
-//      provider identifier, model ID, enabled flag, badges). All API keys live
-//      exclusively in Firebase Secret Manager inside Cloud Functions v2.
+//      (`users/{uid}/chats`, `users/{uid}/projects`, `users/{uid}/memories`,
+//      and `users/{uid}/private/ai_settings`).
+//    - Even admins cannot read or write other family members' private chats,
+//      memories, or BYOK API keys.
+// 4. Key Separation & Server-Side Secret Isolation:
+//    - `config/models` stores public-safe model metadata readable by approved
+//      users and writable only by admins.
+//    - `config/shared_providers` is completely locked down (`allow read, write: if false;`):
+//      ALL admin shared AI API keys live exclusively in encrypted Cloudflare
+//      Worker Secrets (server-side proxy), so no client or user can ever read
+//      or write admin keys via Firestore.
+//    - `users/{uid}/private/ai_settings` stores per-user BYOK keys & personal
+//      models readable/writable strictly by the approved owner (never admins).
 //
 // =============================================================================
 
@@ -114,12 +124,55 @@ service cloud.firestore {
         data.lastLoginAt is timestamp;
     }
 
+    function isValidDailyUsageIncrement(data) {
+      let next = data.dailyUsage;
+      let prev = resource.data.dailyUsage;
+      return next is map &&
+        next.keys().hasOnly(['date', 'count']) &&
+        next.keys().hasAll(['date', 'count']) &&
+        next.date is string &&
+        next.date.size() == 10 &&
+        next.date.matches("^\\d{4}-\\d{2}-\\d{2}$") &&
+        next.count is int &&
+        (next.count <= resource.data.dailyLimit || resource.data.role == 'admin') &&
+        (
+          (next.date == prev.date && next.count == prev.count + 1) ||
+          (next.date > prev.date && next.count == 1)
+        );
+    }
+
     function isValidSelfUserUpdate(data) {
-      // Non-admin users may only update displayName, photoURL, memoryEnabled, and lastLoginAt
-      return areImmutableFieldsUnchanged(['role', 'status', 'dailyLimit', 'dailyUsage', 'createdAt', 'email']) &&
+      let allowed = [
+        'email',
+        'displayName',
+        'photoURL',
+        'role',
+        'status',
+        'dailyLimit',
+        'dailyUsage',
+        'memoryEnabled',
+        'createdAt',
+        'lastLoginAt'
+      ];
+      // Non-admin users may only update displayName, photoURL, memoryEnabled, lastLoginAt,
+      // and (when approved) monotonically increment dailyUsage within dailyLimit.
+      return hasOnlyAllowedFields(allowed) &&
+        areImmutableFieldsUnchanged(['role', 'status', 'dailyLimit', 'createdAt', 'email']) &&
+        (areImmutableFieldsUnchanged(['dailyUsage']) ||
+          (resource.data.status == 'approved' && isValidDailyUsageIncrement(data))) &&
         data.displayName is string && data.displayName.size() <= 100 &&
         (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
         (!('memoryEnabled' in data) || data.memoryEnabled is bool);
+    }
+
+    function isValidPrivateAiSettings(data) {
+      let allowed = ['personalKeys', 'personalModels', 'preferPersonalKeys', 'updatedAt'];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(['personalKeys', 'personalModels', 'preferPersonalKeys', 'updatedAt']) &&
+        data.personalKeys is map && data.personalKeys.size() <= 15 &&
+        data.personalModels is list && data.personalModels.size() <= 20 &&
+        data.preferPersonalKeys is bool &&
+        (data.updatedAt is int || data.updatedAt is timestamp);
     }
 
     function isValidAdminUserUpdate(data) {
@@ -201,10 +254,16 @@ service cloud.firestore {
 
     // Global application configuration (e.g., enabled models & default limits)
     match /config/{docId} {
-      // Only approved users (and admins) can read model config
-      allow read: if isApproved() || isAdmin();
-      // Only admins can update model config
-      allow write: if isAdmin();
+      // Only approved users (and admins) can read model config (excluding shared_providers)
+      allow read: if docId != 'shared_providers' && (isApproved() || isAdmin());
+      // Only admins can update model config (excluding shared_providers)
+      allow write: if docId != 'shared_providers' && isAdmin();
+    }
+
+    // Admin shared AI API keys live exclusively in encrypted Cloudflare Worker Secrets
+    // (server-side proxy). No client or user can ever read or write this document.
+    match /config/shared_providers {
+      allow read, write: if false;
     }
 
     // User profiles and private user subcollections
@@ -257,6 +316,15 @@ service cloud.firestore {
         allow update: if isOwner(userId) && isApproved() && isValidMemory(request.resource.data) &&
           areImmutableFieldsUnchanged(['createdAt']);
         allow delete: if isOwner(userId) && isApproved();
+      }
+
+      // Private per-user BYOK AI settings — strictly owner-only AND approved
+      // (even admins cannot read or write another user's private keys)
+      match /private/{docId} {
+        allow read: if isOwner(userId) && isApproved() && docId == 'ai_settings';
+        allow create, update: if isOwner(userId) && isApproved() && docId == 'ai_settings' &&
+          isValidPrivateAiSettings(request.resource.data);
+        allow delete: if isOwner(userId) && isApproved() && docId == 'ai_settings';
       }
     }
 

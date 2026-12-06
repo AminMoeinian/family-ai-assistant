@@ -13,10 +13,12 @@ import {
   Sun,
   Moon,
   AlertCircle,
+  Languages,
 } from 'lucide-react';
 import type { ChatMessage, ModelOption, ProjectItem, UserProfile } from '../types';
 import { ModelSelector } from './ModelSelector';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { useI18n } from '../i18n';
 
 interface ChatViewProps {
   profile: UserProfile;
@@ -40,25 +42,6 @@ interface ChatViewProps {
   onRegenerate: () => void;
 }
 
-const STARTER_PROMPTS = [
-  {
-    title: 'Plan a cozy weekend meal',
-    prompt: 'Suggest 3 easy, healthy family dinner ideas we can cook in under 35 minutes.',
-  },
-  {
-    title: 'Explain a topic simply',
-    prompt: 'Explain how solar panels work in simple, everyday language with a quick analogy.',
-  },
-  {
-    title: 'Help polish an email',
-    prompt: 'Help me write a polite, warm email to a teacher asking for a quick meeting next week.',
-  },
-  {
-    title: 'Brainstorm travel ideas',
-    prompt: 'Create a relaxed 4-day family itinerary for a spring trip with kids and grandparents.',
-  },
-];
-
 export const ChatView: React.FC<ChatViewProps> = ({
   profile,
   models,
@@ -80,10 +63,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onStopStreaming,
   onRegenerate,
 }) => {
+  const { lang, toggleLang, t } = useI18n();
   const [input, setInput] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const starterPrompts = [
+    { title: t('starter1Title'), prompt: t('starter1Prompt') },
+    { title: t('starter2Title'), prompt: t('starter2Prompt') },
+    { title: t('starter3Title'), prompt: t('starter3Prompt') },
+    { title: t('starter4Title'), prompt: t('starter4Prompt') },
+  ];
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: isStreaming ? 'auto' : 'smooth' });
@@ -163,9 +154,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
               title="Manage Personal Memory"
             >
               <Brain className="w-3.5 h-3.5 text-[var(--accent)]" />
-              <span>{memoryCount} memories</span>
+              <span>{memoryCount} {t('memoryBadge')}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={toggleLang}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] text-xs font-semibold text-[var(--text-primary)] transition-colors cursor-pointer"
+            title={lang === 'en' ? 'تغییر زبان به فارسی' : 'Switch to English'}
+          >
+            <Languages className="w-3.5 h-3.5 text-[var(--accent)]" />
+            <span>{lang === 'en' ? 'فا' : 'EN'}</span>
+          </button>
 
           <button
             type="button"
@@ -197,20 +198,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <Sparkles className="w-6 h-6" />
               </div>
               <h2 className="font-serif-display text-3xl sm:text-4xl font-normal text-[var(--text-primary)] tracking-tight">
-                Good to see you, {firstName}.
+                {t('welcomeGreeting')} {firstName}
               </h2>
               <p className="mt-2 text-sm text-[var(--text-secondary)] max-w-md mx-auto">
                 {activeProject
-                  ? `Chatting inside "${activeProject.name}"${
+                  ? `${activeProject.name}${
                       activeProject.contextFiles.length > 0
-                        ? ` with ${activeProject.contextFiles.length} reference file(s)`
+                        ? ` (${activeProject.contextFiles.length})`
                         : ''
-                    }.`
-                  : 'Ask a question, draft a note, or explore an idea together.'}
+                    }`
+                  : t('welcomeSub')}
               </p>
 
-              <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 gap-3 text-left">
-                {STARTER_PROMPTS.map((item) => (
+              <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 gap-3 text-start">
+                {starterPrompts.map((item) => (
                   <button
                     key={item.title}
                     type="button"
@@ -258,7 +259,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       )}
 
                       {isUser ? (
-                        <div className="text-[0.95rem] leading-relaxed whitespace-pre-wrap break-words">
+                        <div
+                          dir="auto"
+                          className="text-[0.95rem] leading-relaxed whitespace-pre-wrap break-words"
+                        >
                           {msg.content}
                         </div>
                       ) : (
@@ -275,12 +279,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             {copiedId === msg.id ? (
                               <>
                                 <Check className="w-3.5 h-3.5 text-emerald-500" />
-                                <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
+                                <span className="text-emerald-600 dark:text-emerald-400">{t('copied')}</span>
                               </>
                             ) : (
                               <>
                                 <Copy className="w-3.5 h-3.5" />
-                                <span>Copy</span>
+                                <span>{t('copy')}</span>
                               </>
                             )}
                           </button>
@@ -292,7 +296,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[11px] transition-colors cursor-pointer"
                             >
                               <RotateCcw className="w-3.5 h-3.5" />
-                              <span>Regenerate</span>
+                              <span>{t('regenerate')}</span>
                             </button>
                           )}
                         </div>
@@ -336,13 +340,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
       </div>
 
       {/* Bottom Composer */}
-      <div className="shrink-0 px-3 sm:px-6 pb-4 pt-2 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)] to-transparent">
+      <div className="shrink-0 px-3 sm:px-6 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)] to-transparent">
         <form
           onSubmit={handleSubmit}
           className="max-w-3xl mx-auto rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-sm focus-within:border-[var(--accent)]/70 focus-within:ring-2 focus-within:ring-[var(--accent)]/15 transition-all p-2"
         >
           <textarea
             ref={textareaRef}
+            dir="auto"
             rows={1}
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -354,15 +359,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
             }}
             placeholder={
               activeProject
-                ? `Message in ${activeProject.name}...`
-                : 'Ask anything...'
+                ? `${activeProject.name} — ${t('composerPlaceholder')}`
+                : t('composerPlaceholder')
             }
             className="w-full px-3 py-2 bg-transparent text-sm sm:text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]/70 focus:outline-none resize-none max-h-44"
           />
 
           <div className="flex items-center justify-between px-2 pt-1">
             <span className="text-[11px] text-[var(--text-secondary)]">
-              Enter to send · Shift + Enter for new line
+              {t('appName')}
             </span>
 
             {isStreaming ? (
@@ -372,7 +377,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-800 dark:bg-stone-200 text-white dark:text-stone-900 text-xs font-medium cursor-pointer"
               >
                 <Square className="w-3 h-3 fill-current" />
-                Stop
+                {t('stop')}
               </button>
             ) : (
               <button

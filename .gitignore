@@ -11,8 +11,9 @@ functions/lib
 .env.local
 .env.*.local
 
-# Firebase local emulator & debug logs
+# Firebase & Cloudflare local state / debug logs
 .firebase
+.wrangler
 firebase-debug.log
 firestore-debug.log
 ui-debug.log

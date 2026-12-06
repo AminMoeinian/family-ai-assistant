@@ -64,7 +64,7 @@ const CodeBlock: React.FC<{
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {
   return (
-    <div className="ai-markdown break-words">
+    <div dir="auto" className="ai-markdown break-words">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeHighlight]}

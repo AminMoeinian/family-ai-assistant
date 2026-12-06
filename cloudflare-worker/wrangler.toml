@@ -1,0 +1,7 @@
+name = "hearth-ai-proxy"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "hearth-ai-family-am"
+ALLOWED_ORIGINS = "https://aminmoeinian.github.io,http://localhost:5173,http://127.0.0.1:5173"

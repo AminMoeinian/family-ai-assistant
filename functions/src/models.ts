@@ -142,7 +142,7 @@ export const DEFAULT_MODEL_CATALOG: ModelCatalogItem[] = [
     badge: 'Free · Instant',
     tier: 'free',
     provider: 'gemini',
-    modelId: 'gemini-2.5-flash',
+    modelId: 'gemini-3.5-flash-lite',
     enabled: true,
     supportsFailover: true,
     sortOrder: 1,

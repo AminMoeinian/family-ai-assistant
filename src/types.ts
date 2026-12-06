@@ -10,6 +10,7 @@ export type ProviderId =
   | 'nvidia'
   | 'huggingface'
   | 'freellmapi'
+  | 'custom'
   | 'openai'
   | 'anthropic';
 
@@ -43,6 +44,28 @@ export interface ModelOption {
   enabled: boolean;
   supportsFailover?: boolean;
   sortOrder: number;
+  baseUrl?: string;
+  isPersonal?: boolean;
+}
+
+export type SharedProviderKeys = Partial<Record<ProviderId, string>>;
+
+export interface SharedProvidersConfig {
+  keys: SharedProviderKeys;
+  customBaseUrl?: string;
+  updatedAt: number;
+}
+
+export interface PersonalModelOption extends ModelOption {
+  isPersonal: true;
+  apiKey?: string;
+}
+
+export interface UserAiSettings {
+  personalKeys: SharedProviderKeys;
+  personalModels: PersonalModelOption[];
+  preferPersonalKeys: boolean;
+  updatedAt: number;
 }
 
 export interface ContextFile {

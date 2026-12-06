@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Shield,
@@ -11,20 +11,34 @@ import {
   Save,
   RotateCcw,
   AlertCircle,
+  KeyRound,
+  ExternalLink,
+  Loader2,
 } from 'lucide-react';
-import type { ModelOption, ProviderId, UserProfile, UserStatus } from '../types';
+import type {
+  ModelOption,
+  ProviderId,
+  SharedProvidersConfig,
+  UserProfile,
+  UserStatus,
+} from '../types';
 import {
   adminDeleteUserDocOnly,
   adminUpdateUser,
   saveModelsConfig,
 } from '../lib/firebase';
-import { callAdminDeleteUser } from '../lib/api';
-import { DEFAULT_MODELS, PROVIDER_LABELS } from '../lib/defaultModels';
+import { callAdminDeleteUser, fetchProxyStatus } from '../lib/api';
+import {
+  ALL_PROVIDER_PRESETS,
+  DEFAULT_MODELS,
+  PROVIDER_LABELS,
+} from '../lib/defaultModels';
 
 interface AdminPanelProps {
   currentAdmin: UserProfile;
   users: UserProfile[];
   models: ModelOption[];
+  sharedProviders: SharedProvidersConfig;
   onBackToChat: () => void;
 }
 
@@ -34,15 +48,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   currentAdmin,
   users,
   models,
+  sharedProviders: _sharedProviders,
   onBackToChat,
 }) => {
-  const [activeTab, setActiveTab] = useState<'users' | 'models'>('users');
+  const [activeTab, setActiveTab] = useState<'users' | 'models' | 'keys'>('users');
   const [statusFilter, setStatusFilter] = useState<'all' | UserStatus>('all');
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [draftLimits, setDraftLimits] = useState<Record<string, string>>({});
   const [draftModels, setDraftModels] = useState<ModelOption[]>(models);
   const [savingModels, setSavingModels] = useState(false);
+  const [proxyStatus, setProxyStatus] = useState<{
+    loading: boolean;
+    configured: boolean;
+    url: string;
+    ok: boolean;
+    providers: Partial<Record<ProviderId, boolean>>;
+    error?: string;
+  }>({ loading: false, configured: false, url: '', ok: false, providers: {} });
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const refreshProxyStatus = async () => {
+    setProxyStatus((prev) => ({ ...prev, loading: true }));
+    const res = await fetchProxyStatus();
+    setProxyStatus({ loading: false, ...res });
+  };
+
+  useEffect(() => {
+    if (activeTab === 'keys') {
+      refreshProxyStatus();
+    }
+  }, [activeTab]);
 
   const counts = useMemo(
     () => ({
@@ -206,7 +241,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               }`}
             >
               <Cpu className="w-3.5 h-3.5" />
-              Models & Providers
+              Models
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('keys')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+                activeTab === 'keys'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              Shared Keys
             </button>
           </div>
         </div>
@@ -403,7 +450,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             </div>
           </section>
-        ) : (
+        ) : activeTab === 'models' ? (
           <section className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -411,7 +458,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   Curated Family Model Roster
                 </h2>
                 <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                  Toggle which models family members can pick. API keys are read securely from Firebase Secret Manager.
+                  Toggle which free models family members can pick. Configure free provider keys in the Shared Keys tab.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -561,7 +608,102 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               ))}
             </div>
           </section>
-        )}
+        ) : activeTab === 'keys' ? (
+          <section className="space-y-5">
+            <div className="p-5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Shield className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                    Secure Server-Side Proxy (Cloudflare Worker · $0 Free Tier)
+                  </h2>
+                </div>
+                <p className="text-xs text-[var(--text-secondary)] mt-1.5 max-w-2xl leading-relaxed">
+                  All Admin shared API keys (free or paid) live exclusively inside encrypted Cloudflare
+                  Worker Secrets — <strong>zero admin keys are stored in Firestore or sent to any user&apos;s browser</strong>.
+                  Even Chrome DevTools cannot see your keys.
+                </p>
+                <div className="mt-2 text-xs">
+                  {proxyStatus.loading ? (
+                    <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" /> Checking proxy…
+                    </span>
+                  ) : !proxyStatus.configured ? (
+                    <span className="text-amber-700 dark:text-amber-400 font-medium">
+                      Not connected yet — deploy <code className="font-mono-code">cloudflare-worker/</code> and set{' '}
+                      <code className="font-mono-code">VITE_PROXY_BASE_URL</code>.
+                    </span>
+                  ) : proxyStatus.ok ? (
+                    <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                      Connected to <code className="font-mono-code">{proxyStatus.url}</code>
+                    </span>
+                  ) : (
+                    <span className="text-red-600 dark:text-red-400 font-medium">
+                      Proxy unreachable ({proxyStatus.error || 'check URL'})
+                    </span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={refreshProxyStatus}
+                disabled={proxyStatus.loading}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-canvas)] text-xs font-medium text-[var(--text-primary)] shrink-0 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Refresh Status
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {ALL_PROVIDER_PRESETS.map((preset) => {
+                const secretName = `${preset.id.toUpperCase()}_API_KEY`;
+                const isSet = Boolean(proxyStatus.providers[preset.id]);
+                return (
+                  <div
+                    key={preset.id}
+                    className="p-4 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-semibold text-[var(--text-primary)]">
+                          {preset.name}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-secondary)]">
+                          Default: <span className="font-mono-code">{preset.defaultModel}</span>
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full ${
+                          isSet
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                            : 'bg-stone-500/15 text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {isSet ? 'Active on Proxy' : 'Not Set'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <code className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px] font-mono-code text-[var(--text-secondary)] truncate">
+                        npx wrangler secret put {secretName}
+                      </code>
+                      <a
+                        href={preset.keyUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent)] hover:underline shrink-0"
+                      >
+                        Get Key
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ) : null}
       </main>
     </div>
   );

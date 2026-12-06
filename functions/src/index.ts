@@ -19,19 +19,13 @@ admin.initializeApp();
 const db = admin.firestore();
 
 // =============================================================================
-// Firebase Secret Manager Declarations (ZERO secrets in frontend or git!)
-// Set these with: firebase functions:secrets:set <SECRET_NAME>
+// Firebase Secret Manager Declarations (100% Free-Tier Providers Only!)
+// Zero paid providers, zero secrets in frontend or git.
+// Set these with: npx -y firebase-tools@latest functions:secrets:set <NAME>
 // =============================================================================
 const GEMINI_API_KEY = defineSecret('GEMINI_API_KEY');
 const GROQ_API_KEY = defineSecret('GROQ_API_KEY');
 const OPENROUTER_API_KEY = defineSecret('OPENROUTER_API_KEY');
-const MISTRAL_API_KEY = defineSecret('MISTRAL_API_KEY');
-const CEREBRAS_API_KEY = defineSecret('CEREBRAS_API_KEY');
-const NVIDIA_API_KEY = defineSecret('NVIDIA_API_KEY');
-const HUGGINGFACE_API_KEY = defineSecret('HUGGINGFACE_API_KEY');
-const FREELMAPI_API_KEY = defineSecret('FREELMAPI_API_KEY');
-const OPENAI_API_KEY = defineSecret('OPENAI_API_KEY');
-const ANTHROPIC_API_KEY = defineSecret('ANTHROPIC_API_KEY');
 
 // Optional custom base URL for a self-hosted FreeLLMAPI router
 const FREELMAPI_BASE_URL = defineString('FREELMAPI_BASE_URL', {
@@ -39,35 +33,35 @@ const FREELMAPI_BASE_URL = defineString('FREELMAPI_BASE_URL', {
   description: 'Optional /v1 base URL for a self-hosted FreeLLMAPI gateway',
 });
 
-const ALL_SECRETS = [
+// Strict CORS allowlist (only your GitHub Pages site + local Vite dev server)
+const ALLOWED_ORIGINS = [
+  'https://aminmoeinian.github.io',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+];
+
+const FREE_SECRETS = [
   GEMINI_API_KEY,
   GROQ_API_KEY,
   OPENROUTER_API_KEY,
-  MISTRAL_API_KEY,
-  CEREBRAS_API_KEY,
-  NVIDIA_API_KEY,
-  HUGGINGFACE_API_KEY,
-  FREELMAPI_API_KEY,
-  OPENAI_API_KEY,
-  ANTHROPIC_API_KEY,
 ];
 
 function getProviderApiKey(provider: ProviderId): string {
-  const map: Record<ProviderId, () => string> = {
+  const map: Partial<Record<ProviderId, () => string>> = {
     gemini: () => GEMINI_API_KEY.value(),
     groq: () => GROQ_API_KEY.value(),
     openrouter: () => OPENROUTER_API_KEY.value(),
-    mistral: () => MISTRAL_API_KEY.value(),
-    cerebras: () => CEREBRAS_API_KEY.value(),
-    nvidia: () => NVIDIA_API_KEY.value(),
-    huggingface: () => HUGGINGFACE_API_KEY.value(),
-    freellmapi: () => FREELMAPI_API_KEY.value(),
-    openai: () => OPENAI_API_KEY.value(),
-    anthropic: () => ANTHROPIC_API_KEY.value(),
   };
 
+  const getter = map[provider];
+  if (!getter) return '';
+
   try {
-    return (map[provider]() || '').trim();
+    const val = (getter() || '').trim();
+    if (!val || val.toLowerCase() === 'none' || val.toLowerCase() === 'disabled') {
+      return '';
+    }
+    return val;
   } catch {
     return '';
   }
@@ -194,10 +188,11 @@ function buildSystemPrompt(opts: {
 export const chatProxy = onRequest(
   {
     region: 'us-central1',
-    cors: true,
+    cors: ALLOWED_ORIGINS,
     timeoutSeconds: 180,
     memory: '512MiB',
-    secrets: ALL_SECRETS,
+    maxInstances: 5,
+    secrets: FREE_SECRETS,
   },
   async (req, res) => {
     if (req.method !== 'POST') {
@@ -247,6 +242,11 @@ export const chatProxy = onRequest(
       catalog.find((m) => m.id === body.modelId) ||
       catalog.find((m) => m.enabled) ||
       DEFAULT_MODEL_CATALOG[0];
+
+    if (selectedModel.tier === 'paid') {
+      res.status(403).json({ error: 'Paid models are disabled in free-only mode.' });
+      return;
+    }
 
     if (!selectedModel.enabled && user.role !== 'admin') {
       res.status(403).json({ error: 'Selected model is currently disabled by the administrator.' });
@@ -443,10 +443,11 @@ export const chatProxy = onRequest(
 export const extractMemories = onRequest(
   {
     region: 'us-central1',
-    cors: true,
+    cors: ALLOWED_ORIGINS,
     timeoutSeconds: 45,
     memory: '256MiB',
-    secrets: ALL_SECRETS,
+    maxInstances: 3,
+    secrets: FREE_SECRETS,
   },
   async (req, res) => {
     if (req.method !== 'POST') {
@@ -562,9 +563,10 @@ Rules:
 export const adminManageUser = onRequest(
   {
     region: 'us-central1',
-    cors: true,
+    cors: ALLOWED_ORIGINS,
     timeoutSeconds: 60,
     memory: '256MiB',
+    maxInstances: 3,
   },
   async (req, res) => {
     if (req.method !== 'POST') {
