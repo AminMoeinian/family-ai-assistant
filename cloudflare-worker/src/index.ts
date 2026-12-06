@@ -59,12 +59,15 @@ function cleanSearchQuery(raw: string): string {
   let q = raw.replace(/\s+/g, ' ').trim();
   // Remove conversational filler words for sharper web search results
   const cleaned = q
-    .replace(/[؟?!.،,]+/g, ' ')
+    .replace(/[؟?!.،,«»"']+/g, ' ')
     .replace(
-      /^(لطفا|لطفاً|میشه بگی|بگو|بهم بگو|به من بگو|میخوام بدونم|می‌خوام بدونم|سرچ کن|جستجو کن|please|can you tell me|tell me|search for|look up|find out)\s+/i,
+      /^(آیا|ایا|ببینم|لطفا|لطفاً|میشه بگی|می‌شه بگی|بگو|بهم بگو|به من بگو|میخوام بدونم|می‌خوام بدونم|سرچ کن|جستجو کن|درباره|درباره‌ی|در مورد|راجع به|راجب|please|can you tell me|tell me about|tell me|search for|look up|find out|do you know|have you heard of)\s+/gi,
       ''
     )
-    .replace(/\s+(کیه|کیست|چیه|چیست|کجاست|چه کسی است|چه کسی هست|چی هست)$/i, '')
+    .replace(
+      /\s+(?:(?:رو|را)\s+)?(میشناسیش|می‌شناسیش|میشناسی|می‌شناسی|میشناسید|می‌شناسید|بشناس|معرفی کن|توضیح بده|برام پیدا کن|پیدا کن|سرچ کن|جستجو کن|کیه|کیست|چیه|چیست|کجاست|چه کسی است|چه کسی هست|چی هست)$/gi,
+      ''
+    )
     .replace(/^(who is|what is|who was|what was)\s+/i, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -410,10 +413,14 @@ async function performLiveWebSearch(rawQuery: string, env: Env): Promise<{
   const query = cleanSearchQuery(rawQuery);
   if (!query) return { query: '', results: [], engine: 'none' };
 
+  // Build bilingual query once (for Persian queries, combines Persian + English transliteration/translation
+  // e.g. `"امین معینیان" OR "Amin Moeinian"` so Google/Tavily/Brave find LinkedIn, GitHub, Scholar & Persian pages!)
+  const isFa = /[\u0600-\u06FF]/.test(query);
+  const searchQuery = isFa ? await buildCombinedSearchQuery(query, env) : query;
+
   // 0. Optional Serper.dev Google Search API (2,500 free Google searches, supports multi-key pool!)
   for (const serperKey of collectPoolKeysByEnvPrefix(env, 'SERPER_API_KEY')) {
     try {
-      const isFa = /[\u0600-\u06FF]/.test(query);
       const res = await fetchWithTimeout(
         'https://google.serper.dev/search',
         {
@@ -422,20 +429,39 @@ async function performLiveWebSearch(rawQuery: string, env: Env): Promise<{
             'Content-Type': 'application/json',
             'X-API-KEY': serperKey,
           },
-          body: JSON.stringify({ q: query, num: 7, ...(isFa ? { hl: 'fa' } : {}) }),
+          body: JSON.stringify({ q: searchQuery, num: 8 }),
         },
         3500
       );
       if (res.ok) {
         const data = (await res.json()) as {
+          answerBox?: { title?: string; answer?: string; snippet?: string; link?: string };
+          knowledgeGraph?: { title?: string; type?: string; description?: string; website?: string; descriptionLink?: string };
           organic?: Array<{ title: string; link: string; snippet?: string }>;
         };
-        const mapped = (data.organic || []).map((r) => ({
-          title: r.title,
-          url: r.link,
-          snippet: r.snippet || '',
-        }));
-        if (mapped.length > 0) return { query, results: mapped, engine: 'serper-google' };
+        const mapped: WebSearchResult[] = [];
+        if (data.answerBox && (data.answerBox.answer || data.answerBox.snippet)) {
+          mapped.push({
+            title: data.answerBox.title || query,
+            url: data.answerBox.link || 'https://www.google.com',
+            snippet: data.answerBox.answer || data.answerBox.snippet || '',
+          });
+        }
+        if (data.knowledgeGraph && (data.knowledgeGraph.description || data.knowledgeGraph.type)) {
+          mapped.push({
+            title: `${data.knowledgeGraph.title || query}${data.knowledgeGraph.type ? ` (${data.knowledgeGraph.type})` : ''}`,
+            url: data.knowledgeGraph.descriptionLink || data.knowledgeGraph.website || 'https://www.google.com',
+            snippet: data.knowledgeGraph.description || '',
+          });
+        }
+        for (const r of data.organic || []) {
+          mapped.push({
+            title: r.title,
+            url: r.link,
+            snippet: r.snippet || '',
+          });
+        }
+        if (mapped.length > 0) return { query: searchQuery, results: mapped.slice(0, 8), engine: 'serper-google' };
       }
     } catch {
       // try next key or fall through
@@ -452,7 +478,7 @@ async function performLiveWebSearch(rawQuery: string, env: Env): Promise<{
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             api_key: tavilyKey,
-            query,
+            query: searchQuery,
             max_results: 6,
           }),
         },
@@ -467,7 +493,7 @@ async function performLiveWebSearch(rawQuery: string, env: Env): Promise<{
           url: r.url,
           snippet: r.content.slice(0, 320),
         }));
-        if (mapped.length > 0) return { query, results: mapped, engine: 'tavily' };
+        if (mapped.length > 0) return { query: searchQuery, results: mapped, engine: 'tavily' };
       }
     } catch {
       // try next key or fall through
@@ -478,7 +504,7 @@ async function performLiveWebSearch(rawQuery: string, env: Env): Promise<{
   for (const braveKey of collectPoolKeysByEnvPrefix(env, 'BRAVE_SEARCH_API_KEY')) {
     try {
       const res = await fetchWithTimeout(
-        `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=6`,
+        `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(searchQuery)}&count=6`,
         {
           headers: {
             Accept: 'application/json',
@@ -496,7 +522,7 @@ async function performLiveWebSearch(rawQuery: string, env: Env): Promise<{
           url: r.url,
           snippet: decodeHtmlEntities(r.description || '').slice(0, 320),
         }));
-        if (mapped.length > 0) return { query, results: mapped, engine: 'brave' };
+        if (mapped.length > 0) return { query: searchQuery, results: mapped, engine: 'brave' };
       }
     } catch {
       // try next key or fall through
@@ -504,10 +530,9 @@ async function performLiveWebSearch(rawQuery: string, env: Env): Promise<{
   }
 
   // 3. Free Brave Search HTML (SINGLE bilingual OR-query request — fast, zero burst rate-limit!)
-  const combinedQuery = await buildCombinedSearchQuery(query, env);
-  const braveResults = await searchBraveHtml(combinedQuery);
+  const braveResults = await searchBraveHtml(searchQuery);
   if (braveResults.length > 0) {
-    return { query: combinedQuery, results: braveResults.slice(0, 8), engine: 'brave-web' };
+    return { query: searchQuery, results: braveResults.slice(0, 8), engine: 'brave-web' };
   }
 
   // 4. Fast fallback: Wikipedia + Google News RSS (never blocked, <500ms)
@@ -1227,10 +1252,8 @@ async function openUpstreamStream(opts: {
           ? 1024
           : 0
         : opts.thinkingEffort === 'high'
-          ? 4096
-          : isNeon
-            ? 1024
-            : 256;
+          ? 6144
+          : 1024;
     return fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
