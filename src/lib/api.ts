@@ -116,7 +116,7 @@ function compactHistoryForTokens(messages: ChatTurnInput[]): ChatTurnInput[] {
       .replace(/\n{3,}/g, '\n\n')
       .replace(/[ \t]{3,}/g, ' ')
       .trim()
-      .slice(0, 6000);
+      .slice(0, 10000);
     const keepAttachments =
       idx >= recent.length - 2
         ? m.attachments
@@ -341,13 +341,38 @@ export interface StreamChatParams {
   }) => void;
 }
 
+function formatCurrentDateContext(): string {
+  const now = new Date();
+  const enDate = now.toLocaleDateString('en-US', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
+  let faDate = '';
+  try {
+    faDate = new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    }).format(now);
+  } catch {
+    // ignore
+  }
+  return faDate ? `${enDate} (${faDate})` : enDate;
+}
+
 function buildSystemPrompt(opts: {
   project?: ProjectItem | null;
   memories?: UserMemory[];
   includeMemories: boolean;
 }): string {
   const sections: string[] = [
-    'You are Hearth AI, a sharp, warm, thoughtful, and highly capable AI assistant. Give clear, direct, accurate, well-structured answers using Markdown when helpful. Reply in the same language the user writes in — when writing Persian, use natural, fluent, idiomatic modern Persian (never stiff or robotic literal translations).',
+    `You are Hearth AI, a sharp, warm, accurate, and highly capable AI assistant. Current date: ${formatCurrentDateContext()}.
+Core guidelines:
+- Give direct, well-structured, thorough, and genuinely helpful answers using Markdown when useful.
+- Match the user's language automatically. When writing Persian, use natural, fluent, modern idiomatic Persian — never stiff or robotic literal translations.
+- Be honest about uncertainty; never fabricate facts, citations, or biographies.`,
   ];
 
   const rawProjectInstructions = opts.project?.systemInstructions || '';

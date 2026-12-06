@@ -158,20 +158,36 @@ async function searchBraveHtml(query: string): Promise<WebSearchResult[]> {
 }
 
 /**
- * Fast bilingual single-query builder (~200ms via Groq free tier):
- * Turns a Persian name/query like "امین معینیان" into ONE combined Brave OR-query
- * (`"امین معینیان" OR "Amin Moeinian"`) so we fire only 1 single HTTP request (no burst rate-limit!)
- * while returning both Persian and English results (LinkedIn, Google Scholar, GitHub, Persian sites).
+ * Fast context-aware & bilingual Google query builder (~200ms via Groq free tier):
+ * - Rewrites follow-up questions using recent chat turns (e.g. "تحصیلاتش چیه؟" -> "امین معینیان تحصیلات OR Amin Moeinian education")
+ * - For Persian people/brands/global topics, creates a clean bilingual OR-query (e.g. `"امین معینیان" OR "Amin Moeinian"`)
+ *   without over-quoting normal Persian questions (like "قیمت دلار امروز").
  */
-async function buildCombinedSearchQuery(cleanedQuery: string, env: Env): Promise<string> {
+async function buildCombinedSearchQuery(
+  cleanedQuery: string,
+  env: Env,
+  recentMessages?: ChatTurn[]
+): Promise<string> {
   const isFa = /[\u0600-\u06FF]/.test(cleanedQuery);
-  const words = cleanedQuery.split(/\s+/).filter(Boolean);
-  const exactFa = words.length >= 2 && words.length <= 4 ? `"${cleanedQuery}"` : cleanedQuery;
+  const priorTurns = (recentMessages || []).slice(-4, -1);
+  const looksLikeFollowUp =
+    priorTurns.length > 0 &&
+    (cleanedQuery.length < 48 ||
+      /\b(he|she|his|her|they|their|it|its|that|this|there)\b/i.test(cleanedQuery) ||
+      /(ایشون|او |اون |توش|آنجا|اونجا|بیشتر بگو|ادامه|تحصیلاتش|سنش|شغلش|سایتش|لینکش|کتابش|فیلمش|قیمتش)/.test(
+        cleanedQuery
+      ));
 
-  if (!isFa) return cleanedQuery;
+  if (!isFa && !looksLikeFollowUp) return cleanedQuery;
 
   const groqKey = getSecretKey(env, 'groq');
-  if (!groqKey) return exactFa;
+  if (!groqKey) return cleanedQuery;
+
+  const contextBlock = looksLikeFollowUp
+    ? priorTurns
+        .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${(m.content || '').slice(0, 220)}`)
+        .join('\n')
+    : '';
 
   try {
     const res = await fetchWithTimeout(
@@ -185,14 +201,24 @@ async function buildCombinedSearchQuery(cleanedQuery: string, env: Env): Promise
         body: JSON.stringify({
           model: 'qwen/qwen3.8-27b',
           temperature: 0,
-          max_tokens: 180,
+          max_tokens: 120,
+          reasoning_format: 'hidden',
           messages: [
             {
               role: 'system',
               content:
-                'Translate or transliterate this Persian search query into a short English search query (for Iranian/Persian names, write standard Latin spelling like Amin Moeinian). Output ONLY the English query on one line, no explanation.',
+                'You optimize a user message into ONE crisp Google search query. Rules:\n' +
+                '1. If prior context is provided and the latest message is a follow-up, resolve pronouns/references into a standalone query.\n' +
+                '2. If the query asks about a Persian/Iranian person, brand, or global topic in Persian, output: "Persian Name" OR "Standard English Spelling" (e.g. "امین معینیان" OR "Amin Moeinian").\n' +
+                '3. For Iran-local live queries (dollar/gold price in Iran, Tehran weather, local Iranian news), keep a clean unquoted Persian query.\n' +
+                '4. Never wrap general multi-word questions in quotes. Output ONLY the final search query on one line, no explanation.',
             },
-            { role: 'user', content: `/no_think ${cleanedQuery}` },
+            {
+              role: 'user',
+              content: contextBlock
+                ? `Recent chat:\n${contextBlock}\n\nLatest query: ${cleanedQuery}`
+                : cleanedQuery,
+            },
           ],
         }),
       },
@@ -202,21 +228,19 @@ async function buildCombinedSearchQuery(cleanedQuery: string, env: Env): Promise
       const data = (await res.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
       };
-      const enQuery = (data.choices?.[0]?.message?.content || '')
+      const optimized = (data.choices?.[0]?.message?.content || '')
         .replace(/<think>[\s\S]*?<\/think>/gi, '')
-        .replace(/["'`\n\r]+/g, ' ')
+        .replace(/[\r\n]+/g, ' ')
         .trim()
-        .slice(0, 90);
-      if (enQuery && /[a-zA-Z]{2,}/.test(enQuery)) {
-        const enWords = enQuery.split(/\s+/).filter(Boolean);
-        const exactEn = enWords.length >= 2 && enWords.length <= 4 ? `"${enQuery}"` : enQuery;
-        return `${exactFa} OR ${exactEn}`;
+        .slice(0, 140);
+      if (optimized.length >= 2) {
+        return optimized;
       }
     }
   } catch {
     // ignore
   }
-  return exactFa;
+  return cleanedQuery;
 }
 
 async function searchBingRss(query: string): Promise<WebSearchResult[]> {
@@ -405,7 +429,11 @@ async function searchWikipediaAndNews(query: string): Promise<WebSearchResult[]>
   return results;
 }
 
-async function performLiveWebSearch(rawQuery: string, env: Env): Promise<{
+async function performLiveWebSearch(
+  rawQuery: string,
+  env: Env,
+  recentMessages?: ChatTurn[]
+): Promise<{
   query: string;
   results: WebSearchResult[];
   engine: string;
@@ -413,10 +441,8 @@ async function performLiveWebSearch(rawQuery: string, env: Env): Promise<{
   const query = cleanSearchQuery(rawQuery);
   if (!query) return { query: '', results: [], engine: 'none' };
 
-  // Build bilingual query once (for Persian queries, combines Persian + English transliteration/translation
-  // e.g. `"امین معینیان" OR "Amin Moeinian"` so Google/Tavily/Brave find LinkedIn, GitHub, Scholar & Persian pages!)
-  const isFa = /[\u0600-\u06FF]/.test(query);
-  const searchQuery = isFa ? await buildCombinedSearchQuery(query, env) : query;
+  // Build context-aware & bilingual query once (handles follow-ups & Persian+English transliteration)
+  const searchQuery = await buildCombinedSearchQuery(query, env, recentMessages);
 
   // 0. Optional Serper.dev Google Search API (2,500 free Google searches, supports multi-key pool!)
   for (const serperKey of collectPoolKeysByEnvPrefix(env, 'SERPER_API_KEY')) {
@@ -670,10 +696,23 @@ function shouldAutoWebSearch(messages: ChatTurn[], env: Env): boolean {
 
   // 4. People, biography, dates, history, places, products, comparisons, factual lookups
   if (
-    /(کیه|کیست|چه کسی|چه سالی|کی مرد|کی فوت|فوت کرد|درگذشت|متولد|تولد|چند سالشه|سنش|کجاست|کجا|آدرس|تلفن|سایت|وبسایت|بیوگرافی|معرفی|رئیس|مدیرعامل|موسس|سازنده|کارگردان|بازیگر|خواننده|نویسنده|مخترع|فوتبالیست|ورزشکار|شرکت|برند|گوشی|ماشین|نسخه|بهترین|مقایسه|تفاوت|جمعیت|پایتخت|فاصله)/.test(
+    /(کیه|کیست|چه کسی|میشناسی|می‌شناسی|میشناسید|می‌شناسید|چنده|چقدره|چه سالی|کی مرد|کی فوت|فوت کرد|درگذشت|متولد|تولد|چند سالشه|سنش|تحصیلات|شغل|کجاست|کجا|آدرس|تلفن|سایت|وبسایت|بیوگرافی|معرفی|رئیس|مدیرعامل|موسس|سازنده|کارگردان|بازیگر|خواننده|نویسنده|مخترع|فوتبالیست|ورزشکار|شرکت|برند|گوشی|ماشین|نسخه|بهترین|مقایسه|تفاوت|جمعیت|پایتخت|فاصله|فیلم|سریال|کتاب|دانشگاه|دارو|عوارض|قانون|شرایط|تاریخ|نتایج|جدول)/.test(
       lower
     ) ||
-    /\b(who is|who was|when did|what year|how old|born|died|where is|what happened|official site|official website|linkedin|github|biography|ceo of|founder of|president of|director of|specs|review of|best | vs |compare|population of|capital of)\b/.test(
+    /\b(who is|who was|do you know|when did|what year|how old|born|died|where is|what happened|official site|official website|linkedin|github|biography|ceo of|founder of|president of|director of|specs|review of|best | vs |compare|population of|capital of)\b/.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+
+  // 5. Short follow-up question right after a grounded assistant reply (e.g. "تحصیلاتش؟", "لینکش چیه")
+  const prevAssistant = [...messages].reverse().find((m) => m.role === 'assistant');
+  if (
+    prevAssistant &&
+    /https?:\/\//.test(prevAssistant.content || '') &&
+    text.length <= 90 &&
+    /(ایشون|او |اون |ش\b|بیشتر|لینک|منبع|سایت|ادامه|\bhe\b|\bshe\b|\bhis\b|\bher\b|\bmore\b|\blink\b|\bsource\b)/i.test(
       lower
     )
   ) {
@@ -768,21 +807,13 @@ function pickAutoCandidates(
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
     ];
   } else {
-    // Default / Everyday: ALWAYS prioritize top quality + fast speed (Hydrogen & Groq Qwen 3.8 & 3.8 Flash — never slow/robotic fallbacks first!)
-    const useGroq = text.length < 70 && Date.now() % 2 === 0;
-    ranked = useGroq
-      ? [
-          { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
-          { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-          { provider: 'gemini', modelId: 'gemini-3.8-flash' },
-          { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
-        ]
-      : [
-          { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-          { provider: 'gemini', modelId: 'gemini-3.8-flash' },
-          { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
-          { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
-        ];
+    // Default / Everyday (medium): ALWAYS prioritize flagship quality first (2x Gemini key pool handles family volume cleanly)
+    ranked = [
+      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+      { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
+      { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
+    ];
   }
 
   const combined = [...ranked, ...FREE_FAILOVER_CHAIN];
@@ -1260,6 +1291,7 @@ async function openUpstreamStream(opts: {
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: finalSystemPrompt }] },
         generationConfig: {
+          maxOutputTokens: opts.thinkingEffort === 'high' ? 8192 : 4096,
           thinkingConfig: { thinkingBudget },
         },
         ...(opts.enableWebSearch ? { tools: [{ google_search: {} }] } : {}),
@@ -1340,13 +1372,17 @@ async function openUpstreamStream(opts: {
   // NVIDIA NIM / Cohere / Mistral strictly reject `stream_options` with 400/422!
   const supportsStreamOptions =
     opts.provider === 'openai' || opts.provider === 'groq' || opts.provider === 'openrouter';
+  const groqReasoningHidden =
+    opts.provider === 'groq' && /(qwen|gpt-oss|deepseek)/i.test(effectiveModelId);
   return fetch(endpoint, {
     method: 'POST',
     headers,
     body: JSON.stringify({
       model: effectiveModelId,
       stream: true,
+      max_tokens: opts.thinkingEffort === 'high' ? 8192 : 4096,
       ...(supportsStreamOptions ? { stream_options: { include_usage: true } } : {}),
+      ...(groqReasoningHidden ? { reasoning_format: 'hidden' } : {}),
       messages: [
         { role: 'system', content: finalSystemPrompt },
         ...opts.messages.slice(-30).map((m) => {
@@ -1382,7 +1418,47 @@ function normalizeSseStream(
   let outputTokens = 0;
   let totalTokens = 0;
   let sentRouted = false;
+  let inThinkBlock = false;
+  let thinkCarry = '';
   const groundingLinks = new Map<string, string>(); // uri -> title
+
+  // Strips <think>...</think> internal monologue chunks from OpenAI-compat reasoning models
+  const stripThinkChunk = (chunk: string): string => {
+    let text = thinkCarry + chunk;
+    thinkCarry = '';
+    let out = '';
+    while (text.length > 0) {
+      if (inThinkBlock) {
+        const endIdx = text.indexOf('</think>');
+        if (endIdx !== -1) {
+          inThinkBlock = false;
+          text = text.slice(endIdx + 8).replace(/^\s+/, '');
+        } else {
+          // Keep last 8 chars in case </think> is split across SSE chunks
+          thinkCarry = text.slice(-8);
+          break;
+        }
+      } else {
+        const startIdx = text.indexOf('<think>');
+        if (startIdx !== -1) {
+          out += text.slice(0, startIdx);
+          inThinkBlock = true;
+          text = text.slice(startIdx + 7);
+        } else {
+          // Hold trailing partial '<think' prefix if present
+          const ltIdx = text.lastIndexOf('<');
+          if (ltIdx !== -1 && '<think>'.startsWith(text.slice(ltIdx))) {
+            out += text.slice(0, ltIdx);
+            thinkCarry = text.slice(ltIdx);
+          } else {
+            out += text;
+          }
+          break;
+        }
+      }
+    }
+    return out;
+  };
 
   return new ReadableStream({
     async pull(controller) {
@@ -1395,6 +1471,10 @@ function normalizeSseStream(
       while (true) {
         const { value, done } = await reader.read();
         if (done) {
+          if (!inThinkBlock && thinkCarry) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ token: thinkCarry })}\n\n`));
+            thinkCarry = '';
+          }
           if (groundingLinks.size > 0) {
             const sourcesMd =
               '\n\n---\n**Sources:**\n' +
@@ -1480,7 +1560,10 @@ function normalizeSseStream(
               }
             }
             if (token) {
-              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ token })}\n\n`));
+              const visibleToken = provider === 'gemini' || provider === 'anthropic' ? token : stripThinkChunk(token);
+              if (visibleToken) {
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify({ token: visibleToken })}\n\n`));
+              }
             }
           } catch {
             // ignore partial JSON
@@ -1689,7 +1772,7 @@ export default {
       const lastUser = [...body.messages].reverse().find((m) => m.role === 'user');
       const rawQuery = (lastUser?.content || '').trim();
       const searchOut = rawQuery
-        ? await performLiveWebSearch(rawQuery, env)
+        ? await performLiveWebSearch(rawQuery, env, body.messages)
         : { query: '', results: [], engine: 'none' };
 
       const todayIso = new Date().toISOString().slice(0, 10);
@@ -1701,7 +1784,7 @@ export default {
               `[${i + 1}] ${r.title}\nURL: ${r.url}\nSnippet: ${r.snippet || '(no snippet)'}`
           )
           .join('\n\n');
-        effectiveSystemPrompt += `\n\n### Live Web Search Results (Query: "${searchOut.query}", Retrieved: ${todayIso})\n${formattedResults}\n\n### Web Grounding Rules (STRICT)\n- Answer the user's question directly and accurately using the live web search results above.\n- Cite relevant sources inline with clickable Markdown links like [Title](URL), and include a short "Sources" (or "منابع" in Persian) list at the bottom.\n- NEVER invent, guess, or fabricate unrelated people, biographies, or facts that are NOT supported by the search results.\n- If the results refer to multiple people/topics or contain limited info, clearly summarize ONLY what the search results actually show.`;
+        effectiveSystemPrompt += `\n\n### Live Web Search Results (Query: "${searchOut.query}", Retrieved: ${todayIso})\n${formattedResults}\n\n### Web Grounding Rules (STRICT)\n- Answer the user's question directly, accurately, and thoroughly using the live web search results above.\n- If the user asked in Persian and the search results are in English (e.g. LinkedIn, GitHub, Google Scholar, news for a transliterated Persian name or topic), they ARE valid matching results — synthesize and translate the relevant facts clearly into fluent, natural Persian!\n- Cite relevant sources inline with clickable Markdown links like [Title](URL), and include a short "Sources" (or "منابع" in Persian) list at the bottom.\n- NEVER invent, guess, or fabricate unrelated people, biographies, or facts that are NOT supported by the search results.\n- If multiple people share the name or info is partial, clearly present what the search results actually show.`;
         // If only wiki-news returned (DDG blocked on edge IP), also allow Gemini native Google Search to enrich!
         if (searchOut.engine === 'wiki-news') {
           useNativeGeminiGoogleSearch = true;
