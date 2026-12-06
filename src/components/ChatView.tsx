@@ -18,6 +18,10 @@ import {
   X,
   UploadCloud,
   Loader2,
+  Briefcase,
+  Globe,
+  Mic,
+  MicOff,
 } from 'lucide-react';
 import type {
   ChatAttachment,
@@ -39,6 +43,9 @@ interface ChatViewProps {
   onSelectModel: (modelId: string) => void;
   thinkingEffort: ThinkingEffort;
   onSelectThinkingEffort: (effort: ThinkingEffort) => void;
+  enableWebSearch: boolean;
+  onToggleWebSearch: () => void;
+  onOpenCowork: () => void;
   activeProject: ProjectItem | null;
   messages: ChatMessage[];
   streamingText: string;
@@ -63,6 +70,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSelectModel,
   thinkingEffort,
   onSelectThinkingEffort,
+  enableWebSearch,
+  onToggleWebSearch,
+  onOpenCowork,
   activeProject,
   messages,
   streamingText,
@@ -86,7 +96,42 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [attachError, setAttachError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
+  const [isListening, setIsListening] = useState(false);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const recognitionRef = useRef<any>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const handleToggleVoice = () => {
+    const SpeechRec =
+      (window as unknown as { SpeechRecognition?: new () => unknown; webkitSpeechRecognition?: new () => unknown })
+        .SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: new () => unknown })
+        .webkitSpeechRecognition;
+    if (!SpeechRec) return;
+
+    if (isListening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setIsListening(false);
+      return;
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const rec = new (SpeechRec as any)();
+    rec.lang = lang === 'fa' ? 'fa-IR' : 'en-US';
+    rec.interimResults = false;
+    rec.continuous = false;
+    rec.onresult = (event: { results?: ArrayLike<ArrayLike<{ transcript?: string }>> }) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || '';
+      if (transcript) {
+        setInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
+      }
+    };
+    rec.onerror = () => setIsListening(false);
+    rec.onend = () => setIsListening(false);
+    recognitionRef.current = rec;
+    setIsListening(true);
+    rec.start();
+  };
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -259,6 +304,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
           >
             <Menu className="w-5 h-5" />
           </button>
+
+          {/* Unified Chat | Cowork Mode Switcher */}
+          <div className="inline-flex items-center rounded-xl bg-[var(--bg-elevated)] p-0.5 border border-[var(--border-subtle)] text-xs font-semibold shrink-0">
+            <button
+              type="button"
+              className="px-2.5 py-1 rounded-lg bg-[var(--accent)] text-white shadow-2xs cursor-pointer"
+            >
+              {lang === 'fa' ? 'چت' : 'Chat'}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenCowork}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+              title={lang === 'fa' ? 'حالت Cowork: ساخت خودکار سند، اسلاید، اکسل و کار با پوشه' : 'Switch to Cowork Mode'}
+            >
+              <Briefcase className="w-3.5 h-3.5" />
+              <span>Cowork</span>
+            </button>
+          </div>
 
           <ModelSelector
             models={models}
@@ -639,6 +703,35 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <span className="hidden sm:inline">
                   {lang === 'fa' ? 'عکس / فایل' : 'Attach'}
                 </span>
+              </button>
+
+              {/* Live Web Search Toggle (Gemini Google Search Grounding) */}
+              <button
+                type="button"
+                onClick={onToggleWebSearch}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                  enableWebSearch
+                    ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-400'
+                    : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                }`}
+                title={lang === 'fa' ? 'جستجوی زنده در وب (مثل Gemini / ChatGPT Search)' : 'Live Web Search Grounding'}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{lang === 'fa' ? 'وب' : 'Web'}</span>
+              </button>
+
+              {/* Voice Input (Persian & English Dictation) */}
+              <button
+                type="button"
+                onClick={handleToggleVoice}
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                  isListening
+                    ? 'bg-red-500/15 text-red-600 dark:text-red-400 animate-pulse'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                }`}
+                title={lang === 'fa' ? 'تایپ صوتی (فارسی و انگلیسی)' : 'Voice input (EN / FA)'}
+              >
+                {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
               </button>
 
               {/* Thinking Effort Selector */}

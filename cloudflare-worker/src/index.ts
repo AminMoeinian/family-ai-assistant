@@ -87,12 +87,10 @@ const FREE_FAILOVER_CHAIN: Array<{ provider: ProviderId; modelId: string }> = [
   { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
   { provider: 'gemini', modelId: 'gemini-3.8-flash' },
   { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
-  { provider: 'groq', modelId: 'openai/gpt-oss-20b' },
-  { provider: 'openrouter', modelId: 'meta-llama/llama-3.3-70b-instruct:free' },
-  { provider: 'mistral', modelId: 'mistral-small-latest' },
-  { provider: 'huggingface', modelId: 'Qwen/Qwen2.5-72B-Instruct' },
-  { provider: 'nvidia', modelId: 'meta/llama-3.3-70b-instruct' },
-  { provider: 'cohere', modelId: 'command-a-03-2025' },
+  { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
+  { provider: 'groq', modelId: 'openai/gpt-oss-120b' },
+  { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
+  { provider: 'openrouter', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
 ];
 
 /**
@@ -132,24 +130,22 @@ function pickAutoCandidates(
   } else if (effort === 'high' || isCodingOrMath || hasFile || text.length > 400) {
     ranked = [
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-      { provider: 'openrouter', modelId: 'deepseek/deepseek-r1:free' },
-      { provider: 'nvidia', modelId: 'meta/llama-3.3-70b-instruct' },
-      { provider: 'huggingface', modelId: 'Qwen/Qwen2.5-72B-Instruct' },
-      { provider: 'groq', modelId: 'openai/gpt-oss-20b' },
+      { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
+      { provider: 'groq', modelId: 'openai/gpt-oss-120b' },
+      { provider: 'openrouter', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
     ];
   } else if (isWritingOrTranslate) {
     ranked = [
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-      { provider: 'mistral', modelId: 'mistral-small-latest' },
-      { provider: 'cohere', modelId: 'command-a-03-2025' },
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+      { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
+      { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
     ];
   } else if (effort === 'low' || text.length < 90) {
     ranked = [
       { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
-      { provider: 'groq', modelId: 'openai/gpt-oss-20b' },
-      { provider: 'cerebras', modelId: 'llama-3.3-70b' },
+      { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
     ];
@@ -157,8 +153,8 @@ function pickAutoCandidates(
     ranked = [
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-      { provider: 'groq', modelId: 'openai/gpt-oss-20b' },
-      { provider: 'cerebras', modelId: 'llama-3.3-70b' },
+      { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
+      { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
     ];
   }
 
@@ -460,6 +456,7 @@ async function openUpstreamStream(opts: {
   systemPrompt: string;
   messages: ChatTurn[];
   thinkingEffort: ThinkingEffort;
+  enableWebSearch?: boolean;
   origin: string;
 }): Promise<Response> {
   const effortDirective =
@@ -485,6 +482,7 @@ async function openUpstreamStream(opts: {
         generationConfig: {
           thinkingConfig: { thinkingBudget },
         },
+        ...(opts.enableWebSearch ? { tools: [{ google_search: {} }] } : {}),
         contents: opts.messages.slice(-30).map((m) => {
           const parts: Array<Record<string, unknown>> = [];
           for (const att of m.attachments || []) {
@@ -785,6 +783,7 @@ export default {
       systemPrompt?: string;
       messages?: ChatTurn[];
       thinkingEffort?: ThinkingEffort;
+      enableWebSearch?: boolean;
       supportsFailover?: boolean;
     } | null;
 
@@ -825,6 +824,7 @@ export default {
         systemPrompt: (body.systemPrompt || '').slice(0, 40000),
         messages: body.messages,
         thinkingEffort: effort,
+        enableWebSearch: Boolean(body.enableWebSearch),
         origin: req.headers.get('Origin') || '',
       });
 
@@ -845,8 +845,10 @@ export default {
       const errText = await upstream.text().catch(() => '');
       lastError = errText.slice(0, 240) || `Provider ${c.provider} returned HTTP ${upstream.status}`;
       const retryable =
-        upstream.status === 429 ||
+        upstream.status === 402 ||
+        upstream.status === 403 ||
         upstream.status === 404 ||
+        upstream.status === 429 ||
         upstream.status >= 500 ||
         errText.includes('model_not_found');
       if (!retryable) {

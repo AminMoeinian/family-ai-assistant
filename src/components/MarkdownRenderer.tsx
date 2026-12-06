@@ -13,6 +13,7 @@ const CodeBlock: React.FC<{
   children?: React.ReactNode;
 }> = ({ className, children }) => {
   const [copied, setCopied] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const match = /language-([\w-]+)/.exec(className || '');
   const language = match ? match[1] : 'code';
 
@@ -26,36 +27,62 @@ const CodeBlock: React.FC<{
     return '';
   };
 
+  const rawText = extractText(children).replace(/\n$/, '');
+  const lineCount = rawText ? rawText.split('\n').length : 0;
+  const isLong = lineCount > 18;
+
   const handleCopy = async () => {
-    const raw = extractText(children).replace(/\n$/, '');
-    await navigator.clipboard.writeText(raw);
+    await navigator.clipboard.writeText(rawText);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
 
   return (
-    <div className="my-3.5 rounded-xl overflow-hidden border border-stone-800/80 bg-[#1c1b1a] text-stone-100 shadow-xs">
+    <div
+      dir="ltr"
+      className="my-3.5 rounded-xl overflow-hidden border border-stone-800/80 bg-[#1c1b1a] text-stone-100 shadow-xs"
+    >
       <div className="flex items-center justify-between px-3.5 py-2 bg-[#262523] border-b border-stone-800 text-xs text-stone-400">
-        <span className="font-mono-code lowercase">{language}</span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="inline-flex items-center gap-1.5 text-stone-300 hover:text-white transition-colors cursor-pointer"
-        >
-          {copied ? (
-            <>
-              <Check className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="text-emerald-400">Copied</span>
-            </>
-          ) : (
-            <>
-              <Copy className="w-3.5 h-3.5" />
-              <span>Copy</span>
-            </>
+        <div className="flex items-center gap-2">
+          <span className="font-mono-code lowercase text-stone-300">{language}</span>
+          {lineCount > 1 && (
+            <span className="text-[10px] text-stone-500 font-mono-code">{lineCount} lines</span>
           )}
-        </button>
+        </div>
+        <div className="flex items-center gap-3">
+          {isLong && (
+            <button
+              type="button"
+              onClick={() => setExpanded((e) => !e)}
+              className="text-[11px] text-stone-400 hover:text-white transition-colors cursor-pointer"
+            >
+              {expanded ? 'Collapse' : 'Expand'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="inline-flex items-center gap-1.5 text-stone-300 hover:text-white transition-colors cursor-pointer"
+          >
+            {copied ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="text-emerald-400">Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
-      <pre className="p-4 overflow-x-auto text-[13px] leading-relaxed font-mono-code">
+      <pre
+        className={`p-4 overflow-auto text-[13px] leading-relaxed font-mono-code ${
+          expanded ? 'max-h-[80vh]' : 'max-h-[380px]'
+        }`}
+      >
         <code className={className}>{children}</code>
       </pre>
     </div>

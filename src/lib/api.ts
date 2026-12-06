@@ -134,6 +134,7 @@ async function streamViaSecureProxy(opts: {
   systemPrompt: string;
   messages: ChatTurnInput[];
   thinkingEffort: ThinkingEffort;
+  enableWebSearch?: boolean;
   supportsFailover?: boolean;
   signal?: AbortSignal;
   onToken: (token: string) => void;
@@ -160,6 +161,7 @@ async function streamViaSecureProxy(opts: {
       systemPrompt: opts.systemPrompt,
       messages: opts.messages.slice(-30),
       thinkingEffort: opts.thinkingEffort,
+      enableWebSearch: Boolean(opts.enableWebSearch),
       supportsFailover: opts.supportsFailover !== false,
     }),
     signal: opts.signal,
@@ -298,6 +300,7 @@ export interface StreamChatParams {
   model: ModelOption | PersonalModelOption;
   messages: ChatTurnInput[];
   thinkingEffort?: ThinkingEffort;
+  enableWebSearch?: boolean;
   profile: UserProfile;
   project?: ProjectItem | null;
   memories?: UserMemory[];
@@ -855,6 +858,7 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<St
     systemPrompt,
     messages: compactedMessages,
     thinkingEffort: effort,
+    enableWebSearch: Boolean(params.enableWebSearch),
     supportsFailover: params.model.supportsFailover,
     signal: params.signal,
     onToken: params.onToken,

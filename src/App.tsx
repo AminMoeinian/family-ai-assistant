@@ -48,9 +48,10 @@ import { ProjectModal } from './components/ProjectModal';
 import { SettingsModal } from './components/SettingsModal';
 import { AdminPanel } from './components/AdminPanel';
 import { UsageReportView } from './components/UsageReportView';
+import { CoworkView } from './components/CoworkView';
 
 interface ParsedRoute {
-  view: 'chat' | 'admin' | 'usage';
+  view: 'chat' | 'admin' | 'usage' | 'cowork';
   chatId: string | null;
   projectId: string | null;
 }
@@ -62,6 +63,9 @@ function parseHashRoute(): ParsedRoute {
   }
   if (hash === '/usage') {
     return { view: 'usage', chatId: null, projectId: null };
+  }
+  if (hash === '/cowork') {
+    return { view: 'cowork', chatId: null, projectId: null };
   }
   if (hash.startsWith('/chat/')) {
     const id = decodeURIComponent(hash.slice('/chat/'.length).split('?')[0] || '');
@@ -93,6 +97,7 @@ export const App: React.FC = () => {
     const saved = localStorage.getItem('hearth-thinking');
     return saved === 'low' || saved === 'high' ? saved : 'medium';
   });
+  const [enableWebSearch, setEnableWebSearch] = useState<boolean>(false);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [chats, setChats] = useState<ChatThread[]>([]);
   const initialRoute = useMemo(() => parseHashRoute(), []);
@@ -114,7 +119,7 @@ export const App: React.FC = () => {
   const [memoryToast, setMemoryToast] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const [view, setView] = useState<'chat' | 'admin' | 'usage'>(initialRoute.view);
+  const [view, setView] = useState<'chat' | 'admin' | 'usage' | 'cowork'>(initialRoute.view);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [projectModalState, setProjectModalState] = useState<{
@@ -247,10 +252,11 @@ export const App: React.FC = () => {
     [allUsers]
   );
 
-  const navigateTo = (target: 'chat' | 'admin' | 'usage') => {
+  const navigateTo = (target: 'chat' | 'admin' | 'usage' | 'cowork') => {
     setView(target);
     if (target === 'admin') pushHashRoute('/admin');
     else if (target === 'usage') pushHashRoute('/usage');
+    else if (target === 'cowork') pushHashRoute('/cowork');
     else if (activeChatId) pushHashRoute(`/chat/${encodeURIComponent(activeChatId)}`);
     else if (activeProjectId) pushHashRoute(`/project/${encodeURIComponent(activeProjectId)}`);
     else pushHashRoute('/');
@@ -280,6 +286,7 @@ export const App: React.FC = () => {
         model: chosenModel,
         messages: history,
         thinkingEffort,
+        enableWebSearch,
         profile,
         project: targetProject,
         memories,
@@ -491,6 +498,27 @@ export const App: React.FC = () => {
     );
   }
 
+  // Hearth Cowork Mode (`#/cowork`) — Autonomous Multi-Step Agentic Workspace
+  if (view === 'cowork') {
+    return (
+      <CoworkView
+        profile={profile}
+        models={visibleModels}
+        selectedModelId={selectedModelId}
+        onSelectModel={setSelectedModelId}
+        thinkingEffort={thinkingEffort}
+        onSelectThinkingEffort={(eff) => {
+          setThinkingEffort(eff);
+          localStorage.setItem('hearth-thinking', eff);
+        }}
+        memories={memories}
+        sharedProviders={sharedProviders}
+        userAiSettings={userAiSettings}
+        onSwitchToChat={() => navigateTo('chat')}
+      />
+    );
+  }
+
   return (
     <div className="h-screen flex overflow-hidden bg-[var(--bg-canvas)]">
       <Sidebar
@@ -549,6 +577,9 @@ export const App: React.FC = () => {
           setThinkingEffort(eff);
           localStorage.setItem('hearth-thinking', eff);
         }}
+        enableWebSearch={enableWebSearch}
+        onToggleWebSearch={() => setEnableWebSearch((w) => !w)}
+        onOpenCowork={() => navigateTo('cowork')}
         activeProject={activeProject}
         messages={messages}
         streamingText={streamingText}
