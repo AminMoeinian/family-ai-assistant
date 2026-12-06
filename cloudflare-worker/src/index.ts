@@ -1799,9 +1799,21 @@ export default {
     }
 
     const isAuto = body.provider === 'auto' || body.modelId === 'auto';
+    const requestHasImages = body.messages.some((m) =>
+      (m.attachments || []).some((a) => a.kind === 'image' && a.dataUrl)
+    );
+    const isVisionCapable = (p: ProviderId, m: string) =>
+      p === 'gemini' || p === 'openai' || p === 'anthropic' || /(vision|vl|pixtral|llava)/i.test(m);
+
     const candidates: Array<{ provider: ProviderId; modelId: string }> = isAuto
       ? pickAutoCandidates(body.messages, effort, didWebSearch, env)
-      : [{ provider: body.provider, modelId: body.modelId }];
+      : requestHasImages && !isVisionCapable(body.provider, body.modelId)
+        ? [
+            { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+            { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+            { provider: 'nvidia', modelId: 'nvidia/nemotron-3.5-super-vl-120b-a12b' },
+          ]
+        : [{ provider: body.provider, modelId: body.modelId }];
 
     // If requesting Gemini 4 Neon via proxy, also allow automatic OpenRouter google/gemini-4-neon fallback if funded
     if (

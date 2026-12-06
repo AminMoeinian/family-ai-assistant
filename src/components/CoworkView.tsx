@@ -186,7 +186,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
   // Saved Cowork history (persisted in Firestore `users/{uid}/cowork_sessions`)
   const [savedSessions, setSavedSessions] = useState<SavedCoworkSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(true);
   const [mobilePane, setMobilePane] = useState<'plan' | 'studio'>('plan');
 
   useEffect(() => {
@@ -898,9 +898,17 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
                   {workspaceFiles.map((f) => (
                     <span
                       key={f.id}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)]"
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)]"
                     >
-                      <FileText className="w-3 h-3 text-[var(--accent)]" />
+                      {f.kind === 'image' && f.dataUrl ? (
+                        <img
+                          src={f.dataUrl}
+                          alt={f.name}
+                          className="w-4 h-4 rounded object-cover shrink-0 border border-[var(--border-subtle)]"
+                        />
+                      ) : (
+                        <FileText className="w-3 h-3 text-[var(--accent)]" />
+                      )}
                       <span className="truncate max-w-[130px]">{f.name}</span>
                       <button
                         type="button"
@@ -1347,10 +1355,10 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
                 )}
               </div>
 
-              {/* Elevated Follow-up & Refine Bar (comfortable spacing above Dock / Taskbar) */}
-              <div className="shrink-0 px-4 pt-2.5 pb-6 sm:pb-8 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95">
-                <div className="max-w-4xl mx-auto space-y-2">
-                  <div className="flex items-center gap-1.5">
+              {/* Elevated Follow-up & Refine Bar (comfortably lifted well above macOS Dock / Taskbar) */}
+              <div className="shrink-0 px-4 sm:px-6 pt-2 pb-12 sm:pb-16 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)] to-transparent">
+                <div className="max-w-4xl mx-auto p-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-md space-y-2">
+                  <div className="flex items-center gap-1.5 px-1">
                     <button
                       type="button"
                       onClick={() => setFollowUpMode('followup')}
@@ -1376,7 +1384,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
                   </div>
                   <form
                     onSubmit={handleRefine}
-                    className="flex items-center gap-2 p-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] shadow-xs focus-within:ring-2 focus-within:ring-[var(--accent)]/25"
+                    className="flex items-center gap-2 p-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] focus-within:ring-2 focus-within:ring-[var(--accent)]/25"
                   >
                     <input
                       type="text"
