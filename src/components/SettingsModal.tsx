@@ -19,6 +19,7 @@ import {
   Upload,
   Copy,
   Wand2,
+  Crown,
 } from 'lucide-react';
 import type {
   MemoryCategory,
@@ -45,6 +46,7 @@ interface SettingsModalProps {
   memories: UserMemory[];
   userAiSettings: UserAiSettings;
   darkMode: boolean;
+  initialTab?: 'memory' | 'models' | 'general';
   onToggleDarkMode: () => void;
   onClose: () => void;
 }
@@ -129,11 +131,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   memories,
   userAiSettings,
   darkMode,
+  initialTab = 'memory',
   onToggleDarkMode,
   onClose,
 }) => {
   const { lang } = useI18n();
-  const [tab, setTab] = useState<'memory' | 'models' | 'general'>('memory');
+  const [tab, setTab] = useState<'memory' | 'models' | 'general'>(initialTab);
   const [newContent, setNewContent] = useState('');
   const [newCategory, setNewCategory] = useState<MemoryCategory>('preference');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -324,6 +327,85 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const updated = personalModels.filter((m) => m.id !== id);
     setPersonalModels(updated);
     await handleSaveAiSettings(personalKeys, updated, preferPersonalKeys);
+  };
+
+  const QUICK_FLAGSHIP_MODELS: Array<{
+    friendlyName: string;
+    provider: ProviderId;
+    modelId: string;
+    noteEn: string;
+    noteFa: string;
+  }> = [
+    {
+      friendlyName: 'Gemini 4 Neon',
+      provider: 'gemini',
+      modelId: 'gemini-4-neon',
+      noteEn: 'Uses your paid/trial Google AI Studio key above',
+      noteFa: 'از کلید Google AI Studio (پولی یا اعتبار رایگان ۳۰۰ دلاری) بالا استفاده می‌کند',
+    },
+    {
+      friendlyName: 'Gemini 4 Neon (OpenRouter)',
+      provider: 'openrouter',
+      modelId: 'google/gemini-4-neon',
+      noteEn: 'Uses your OpenRouter key above (pay-as-you-go)',
+      noteFa: 'از کلید OpenRouter بالا استفاده می‌کند (بدون اشتراک ماهانه)',
+    },
+    {
+      friendlyName: 'Claude Sonnet 4.5',
+      provider: 'anthropic',
+      modelId: 'claude-sonnet-4-5',
+      noteEn: 'Uses your Anthropic Claude key above',
+      noteFa: 'از کلید Anthropic (کلاد) بالا استفاده می‌کند',
+    },
+    {
+      friendlyName: 'OpenAI GPT-4o',
+      provider: 'openai',
+      modelId: 'gpt-4o',
+      noteEn: 'Uses your OpenAI key above',
+      noteFa: 'از کلید OpenAI بالا استفاده می‌کند',
+    },
+  ];
+
+  const handleQuickAddFlagship = async (preset: (typeof QUICK_FLAGSHIP_MODELS)[number]) => {
+    const exists = personalModels.some(
+      (m) => m.provider === preset.provider && m.modelId === preset.modelId
+    );
+    if (exists) {
+      setAiNotice({
+        ok: true,
+        text:
+          lang === 'fa'
+            ? `مدل «${preset.friendlyName}» قبلاً در مدل‌های شخصی شما وجود دارد.`
+            : `"${preset.friendlyName}" is already in your Personal Models.`,
+      });
+      return;
+    }
+    const item: PersonalModelOption = {
+      id: `my-${Date.now().toString(36)}`,
+      friendlyName: preset.friendlyName,
+      description: lang === 'fa' ? preset.noteFa : preset.noteEn,
+      badge: 'My Key',
+      tier: 'paid',
+      provider: preset.provider,
+      modelId: preset.modelId,
+      enabled: true,
+      supportsFailover: false,
+      sortOrder: 100 + personalModels.length,
+      isPersonal: true,
+    };
+    const updated = [...personalModels, item];
+    setPersonalModels(updated);
+    await handleSaveAiSettings(personalKeys, updated, preferPersonalKeys);
+    const hasKey = Boolean((personalKeys[preset.provider] || '').trim());
+    if (!hasKey) {
+      setAiNotice({
+        ok: true,
+        text:
+          lang === 'fa'
+            ? `مدل «${preset.friendlyName}» اضافه شد! حالا کلید ${PROVIDER_LABELS[preset.provider].name} را بالا وارد و Save کنید تا فعال شود.`
+            : `Added "${preset.friendlyName}"! Paste your ${PROVIDER_LABELS[preset.provider].name} key above and click Save Keys to start using it.`,
+      });
+    }
   };
 
   const handleTestPersonalKey = async (provider: ProviderId, defaultModel: string) => {
@@ -892,6 +974,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </button>
                         </div>
                       </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Quick 1-Click Flagship Models (Gemini 4 Neon, Claude, GPT-4o) */}
+              <div className="p-4 rounded-xl bg-[var(--bg-elevated)]/70 border border-[var(--border-subtle)] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                    <Crown className="w-3.5 h-3.5 text-amber-500" />
+                    {lang === 'fa'
+                      ? 'افزودن سریع مدل‌های پرچم‌دار با کلید شخصی (۱ کلیک)'
+                      : 'Quick-Add Flagship Models (1-Click BYOK)'}
+                  </div>
+                </div>
+                <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                  {lang === 'fa'
+                    ? 'کلیدهای شخصی شما (مثل Gemini 4 Neon، کلاد یا GPT-4o) فقط برای خودتان ذخیره می‌ماند و حتی ادمین هم به آن دسترسی ندارد.'
+                    : 'Add flagship models directly to your personal list — your keys stay saved privately to your account only (hidden even from admins).'}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {QUICK_FLAGSHIP_MODELS.map((preset) => {
+                    const already = personalModels.some(
+                      (m) => m.provider === preset.provider && m.modelId === preset.modelId
+                    );
+                    return (
+                      <button
+                        key={`${preset.provider}:${preset.modelId}`}
+                        type="button"
+                        disabled={savingAi}
+                        onClick={() => handleQuickAddFlagship(preset)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                          already
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {already ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3 text-[var(--accent)]" />}
+                        {preset.friendlyName}
+                      </button>
                     );
                   })}
                 </div>

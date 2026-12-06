@@ -27,6 +27,7 @@ import {
   Volume2,
   VolumeX,
   Pencil,
+  BookOpen,
 } from 'lucide-react';
 import type {
   ChatAttachment,
@@ -62,6 +63,7 @@ interface ChatViewProps {
   darkMode: boolean;
   onToggleDarkMode: () => void;
   onOpenMobileSidebar: () => void;
+  onOpenGuide: () => void;
   onOpenSettings: () => void;
   onEditProject: (project: ProjectItem) => void;
   onSendMessage: (content: string, attachments?: ChatAttachment[]) => void;
@@ -90,6 +92,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   darkMode,
   onToggleDarkMode,
   onOpenMobileSidebar,
+  onOpenGuide,
   onOpenSettings,
   onEditProject,
   onSendMessage,
@@ -506,6 +509,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <span>{memoryCount} {t('memoryBadge')}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={onOpenGuide}
+            className="p-2 rounded-xl text-[var(--text-secondary)] hover:text-[var(--accent)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+            title={lang === 'fa' ? 'راهنمای امکانات و کلیدها' : 'Guide & How It Works'}
+          >
+            <BookOpen className="w-4 h-4" />
+          </button>
 
           <button
             type="button"

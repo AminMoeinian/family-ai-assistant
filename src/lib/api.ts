@@ -540,7 +540,7 @@ async function streamGemini(opts: {
           const parts = parsed?.candidates?.[0]?.content?.parts;
           if (Array.isArray(parts)) {
             for (const part of parts) {
-              if (typeof part?.text === 'string' && part.text) {
+              if (!part?.thought && typeof part?.text === 'string' && part.text) {
                 fullText += part.text;
                 opts.onToken(part.text);
               }

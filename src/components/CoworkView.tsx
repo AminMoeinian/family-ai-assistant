@@ -76,6 +76,7 @@ interface CoworkViewProps {
   sharedProviders: SharedProvidersConfig;
   userAiSettings: UserAiSettings;
   onSwitchToChat: () => void;
+  onGoHome: () => void;
 }
 
 function parseCsvRows(csv: string): string[][] {
@@ -153,6 +154,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
   sharedProviders,
   userAiSettings,
   onSwitchToChat,
+  onGoHome,
 }) => {
   const { lang, isRtl } = useI18n();
   const isFa = lang === 'fa';
@@ -474,6 +476,20 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
       {/* Top Bar */}
       <header className="h-14 shrink-0 px-3 sm:px-5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 backdrop-blur flex items-center justify-between gap-2 z-20">
         <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={onGoHome}
+            className="inline-flex items-center gap-1.5 rounded-xl px-1.5 py-1 hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer group shrink-0"
+            title={isFa ? 'بازگشت به صفحه اول' : 'Go to Home'}
+          >
+            <div className="w-7 h-7 rounded-lg bg-[var(--accent)] text-white flex items-center justify-center shadow-2xs group-hover:scale-105 transition-transform">
+              <Sparkles className="w-4 h-4" />
+            </div>
+            <span className="hidden md:inline font-serif-display text-base font-medium text-[var(--text-primary)]">
+              Hearth AI
+            </span>
+          </button>
+
           {/* Chat / Cowork Mode Switcher */}
           <div className="inline-flex items-center rounded-xl bg-[var(--bg-elevated)] p-0.5 border border-[var(--border-subtle)] text-xs font-semibold">
             <button

@@ -16,6 +16,7 @@ export interface Env {
   ALLOWED_ORIGINS: string;
   // Encrypted Cloudflare Secrets (`npx wrangler secret put <NAME>`)
   GEMINI_API_KEY?: string;
+  GEMINI_PAID_API_KEY?: string;
   GROQ_API_KEY?: string;
   CEREBRAS_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
@@ -505,8 +506,15 @@ async function openUpstreamStream(opts: {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model
     )}:streamGenerateContent?alt=sse&key=${encodeURIComponent(opts.apiKey)}`;
+    const isNeon = /neon/i.test(model);
     const thinkingBudget =
-      opts.thinkingEffort === 'low' ? 0 : opts.thinkingEffort === 'high' ? 8192 : 2048;
+      opts.thinkingEffort === 'low'
+        ? isNeon
+          ? 1024
+          : 0
+        : opts.thinkingEffort === 'high'
+          ? 8192
+          : 2048;
     return fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -676,7 +684,10 @@ function normalizeSseStream(
             if (provider === 'gemini') {
               const parts = parsed?.candidates?.[0]?.content?.parts;
               if (Array.isArray(parts)) {
-                token = parts.map((p: { text?: string }) => p?.text || '').join('');
+                token = parts
+                  .filter((p: { thought?: boolean; text?: string }) => !p?.thought)
+                  .map((p: { text?: string }) => p?.text || '')
+                  .join('');
               }
               if (parsed?.usageMetadata) {
                 inputTokens = Number(parsed.usageMetadata.promptTokenCount || inputTokens);
@@ -834,6 +845,16 @@ export default {
       ? pickAutoCandidates(body.messages, effort, Boolean(body.enableWebSearch), env)
       : [{ provider: body.provider, modelId: body.modelId }];
 
+    // If requesting Gemini 4 Neon via proxy, also allow automatic OpenRouter google/gemini-4-neon fallback if funded
+    if (
+      !isAuto &&
+      body.provider === 'gemini' &&
+      /neon/i.test(body.modelId) &&
+      getSecretKeys(env, 'openrouter').length > 0
+    ) {
+      candidates.push({ provider: 'openrouter', modelId: 'google/gemini-4-neon' });
+    }
+
     if (!isAuto && body.supportsFailover !== false) {
       for (const fb of FREE_FAILOVER_CHAIN) {
         if (
@@ -847,7 +868,12 @@ export default {
 
     let lastError = 'No API key is configured on the secure proxy for this provider yet.';
     for (const c of candidates) {
-      const apiKeys = getSecretKeys(env, c.provider);
+      const baseKeys = getSecretKeys(env, c.provider);
+      const paidGeminiKeys =
+        c.provider === 'gemini' && /neon/i.test(c.modelId) && env.GEMINI_PAID_API_KEY
+          ? env.GEMINI_PAID_API_KEY.split(',').map((k) => k.trim()).filter(Boolean)
+          : [];
+      const apiKeys = Array.from(new Set([...paidGeminiKeys, ...baseKeys]));
       if (apiKeys.length === 0) continue;
 
       for (const apiKey of apiKeys) {

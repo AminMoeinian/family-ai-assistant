@@ -51,9 +51,10 @@ import { AdminPanel } from './components/AdminPanel';
 import { UsageReportView } from './components/UsageReportView';
 import { CoworkView } from './components/CoworkView';
 import { ProjectWorkspaceView } from './components/ProjectWorkspaceView';
+import { GuideView } from './components/GuideView';
 
 interface ParsedRoute {
-  view: 'chat' | 'admin' | 'usage' | 'cowork';
+  view: 'chat' | 'admin' | 'usage' | 'cowork' | 'guide';
   chatId: string | null;
   projectId: string | null;
 }
@@ -68,6 +69,9 @@ function parseHashRoute(): ParsedRoute {
   }
   if (hash === '/cowork') {
     return { view: 'cowork', chatId: null, projectId: null };
+  }
+  if (hash === '/guide') {
+    return { view: 'guide', chatId: null, projectId: null };
   }
   if (hash.startsWith('/chat/')) {
     const id = decodeURIComponent(hash.slice('/chat/'.length).split('?')[0] || '');
@@ -121,9 +125,10 @@ export const App: React.FC = () => {
   const [memoryToast, setMemoryToast] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const [view, setView] = useState<'chat' | 'admin' | 'usage' | 'cowork'>(initialRoute.view);
+  const [view, setView] = useState<'chat' | 'admin' | 'usage' | 'cowork' | 'guide'>(initialRoute.view);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'memory' | 'models' | 'general'>('memory');
   const [projectModalState, setProjectModalState] = useState<{
     open: boolean;
     editing: ProjectItem | null;
@@ -254,14 +259,28 @@ export const App: React.FC = () => {
     [allUsers]
   );
 
-  const navigateTo = (target: 'chat' | 'admin' | 'usage' | 'cowork') => {
+  const navigateTo = (target: 'chat' | 'admin' | 'usage' | 'cowork' | 'guide') => {
     setView(target);
     if (target === 'admin') pushHashRoute('/admin');
     else if (target === 'usage') pushHashRoute('/usage');
     else if (target === 'cowork') pushHashRoute('/cowork');
+    else if (target === 'guide') pushHashRoute('/guide');
     else if (activeChatId) pushHashRoute(`/chat/${encodeURIComponent(activeChatId)}`);
     else if (activeProjectId) pushHashRoute(`/project/${encodeURIComponent(activeProjectId)}`);
     else pushHashRoute('/');
+  };
+
+  const goHome = () => {
+    setView('chat');
+    setActiveChatId(null);
+    setActiveProjectId(null);
+    setChatError(null);
+    pushHashRoute('/');
+  };
+
+  const openSettingsTab = (tab: 'memory' | 'models' | 'general' = 'memory') => {
+    setSettingsInitialTab(tab);
+    setSettingsOpen(true);
   };
 
   const runAssistantStream = async (
@@ -551,7 +570,32 @@ export const App: React.FC = () => {
         sharedProviders={sharedProviders}
         userAiSettings={userAiSettings}
         onSwitchToChat={() => navigateTo('chat')}
+        onGoHome={goHome}
       />
+    );
+  }
+
+  // Bilingual Guide & Help View (`#/guide`)
+  if (view === 'guide') {
+    return (
+      <>
+        <GuideView
+          onGoHome={goHome}
+          onOpenSettingsTab={(tab) => openSettingsTab(tab)}
+          onOpenCowork={() => navigateTo('cowork')}
+        />
+        {settingsOpen && (
+          <SettingsModal
+            profile={profile}
+            memories={memories}
+            userAiSettings={userAiSettings}
+            darkMode={darkMode}
+            initialTab={settingsInitialTab}
+            onToggleDarkMode={() => setDarkMode((d) => !d)}
+            onClose={() => setSettingsOpen(false)}
+          />
+        )}
+      </>
     );
   }
 
@@ -603,8 +647,10 @@ export const App: React.FC = () => {
         }}
         onCreateProject={() => setProjectModalState({ open: true, editing: null })}
         onEditProject={(proj) => setProjectModalState({ open: true, editing: proj })}
+        onGoHome={goHome}
+        onOpenGuide={() => navigateTo('guide')}
         onOpenUsage={() => navigateTo('usage')}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => openSettingsTab('memory')}
         onOpenAdmin={() => navigateTo('admin')}
         onSignOut={() => signOutUser()}
       />
@@ -667,7 +713,8 @@ export const App: React.FC = () => {
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
           onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenGuide={() => navigateTo('guide')}
+          onOpenSettings={() => openSettingsTab('memory')}
           onEditProject={(proj) => setProjectModalState({ open: true, editing: proj })}
           onSendMessage={handleSendMessage}
           onEditMessage={handleEditMessage}
@@ -700,6 +747,7 @@ export const App: React.FC = () => {
           memories={memories}
           userAiSettings={userAiSettings}
           darkMode={darkMode}
+          initialTab={settingsInitialTab}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
           onClose={() => setSettingsOpen(false)}
         />

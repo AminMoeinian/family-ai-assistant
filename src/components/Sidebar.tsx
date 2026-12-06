@@ -17,6 +17,7 @@ import {
   Sparkles,
   X,
   BarChart3,
+  BookOpen,
   Check,
   GripVertical,
 } from 'lucide-react';
@@ -41,6 +42,8 @@ interface SidebarProps {
   onMoveChatToProject: (chatId: string, projectId: string | null) => void;
   onCreateProject: () => void;
   onEditProject: (project: ProjectItem) => void;
+  onGoHome: () => void;
+  onOpenGuide: () => void;
   onOpenUsage: () => void;
   onOpenSettings: () => void;
   onOpenAdmin: () => void;
@@ -64,6 +67,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onMoveChatToProject,
   onCreateProject,
   onEditProject,
+  onGoHome,
+  onOpenGuide,
   onOpenUsage,
   onOpenSettings,
   onOpenAdmin,
@@ -251,14 +256,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Top Brand & New Chat */}
       <div className="p-3.5 space-y-3">
         <div className="flex items-center justify-between px-1">
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-[var(--accent)] text-white flex items-center justify-center shadow-2xs">
+          <button
+            type="button"
+            onClick={() => {
+              onGoHome();
+              onCloseMobile();
+            }}
+            className="flex items-center gap-2 rounded-xl px-1.5 py-1 -ms-1.5 hover:bg-[var(--bg-surface)] active:scale-[0.98] transition-all cursor-pointer group"
+            title={isFa ? 'بازگشت به صفحه اول' : 'Go to Home'}
+          >
+            <div className="w-7 h-7 rounded-lg bg-[var(--accent)] text-white flex items-center justify-center shadow-2xs group-hover:scale-105 transition-transform">
               <Sparkles className="w-4 h-4" />
             </div>
             <span className="font-serif-display text-lg font-medium text-[var(--text-primary)]">
               Hearth AI
             </span>
-          </div>
+          </button>
           <button
             type="button"
             onClick={onCloseMobile}
@@ -533,8 +546,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* Bottom Footer: Token Meter, Quota, Admin, Settings, Profile */}
+      {/* Bottom Footer: Guide, Token Meter, Quota, Admin, Settings, Profile */}
       <div className="p-3 border-t border-[var(--border-subtle)] space-y-2">
+        {/* Bilingual Guide & Help Shortcut */}
+        <button
+          type="button"
+          onClick={() => {
+            onOpenGuide();
+            onCloseMobile();
+          }}
+          className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] transition-colors cursor-pointer"
+          title={isFa ? 'راهنمای کامل امکانات و کلیدهای API' : 'Complete Guide: Features, API Keys & Tips'}
+        >
+          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+            <BookOpen className="w-3.5 h-3.5 text-[var(--accent)]" />
+            <span>{isFa ? 'راهنمای امکانات و کلیدها' : 'Guide & How It Works'}</span>
+          </span>
+          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-md bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
+            {isFa ? 'FA / EN' : 'EN / فا'}
+          </span>
+        </button>
+
         {/* Compact Token Usage Meter + Report Shortcut */}
         <button
           type="button"
