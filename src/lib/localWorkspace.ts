@@ -99,6 +99,11 @@ export function downloadBlob(fileName: string, content: string, mimeType: string
  * Exports a Markdown/text document as a Word-compatible `.doc` file with full Persian RTL + English support.
  */
 export function exportDocumentAsWord(title: string, markdownContent: string, isRtl: boolean): void {
+  const safeTitle = title
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
   const escaped = markdownContent
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -113,7 +118,7 @@ export function exportDocumentAsWord(title: string, markdownContent: string, isR
 <html dir="${isRtl ? 'rtl' : 'ltr'}">
 <head>
 <meta charset="utf-8" />
-<title>${title}</title>
+<title>${safeTitle}</title>
 <style>
   body { font-family: Tahoma, Arial, sans-serif; line-height: 1.8; color: #1c1917; max-width: 780px; margin: 40px auto; }
   h1, h2, h3 { color: #c25e3e; }
@@ -133,19 +138,28 @@ export interface SlideItem {
   notes?: string;
 }
 
+function escapeHtml(raw: string): string {
+  return (raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 /**
  * Exports a slide deck as a standalone, printable HTML presentation (works offline & prints cleanly to PDF).
  */
 export function exportSlidesAsHtml(deckTitle: string, slides: SlideItem[], isRtl: boolean): void {
+  const safeDeckTitle = escapeHtml(deckTitle || 'Hearth Slides');
   const slidesHtml = slides
     .map(
       (s, idx) => `
     <section class="slide">
       <div class="slide-num">${idx + 1} / ${slides.length}</div>
-      <h1>${s.title}</h1>
-      ${s.subtitle ? `<p class="sub">${s.subtitle}</p>` : ''}
-      <ul>${s.bullets.map((b) => `<li>${b}</li>`).join('')}</ul>
-      ${s.notes ? `<div class="notes">${s.notes}</div>` : ''}
+      <h1>${escapeHtml(s.title)}</h1>
+      ${s.subtitle ? `<p class="sub">${escapeHtml(s.subtitle)}</p>` : ''}
+      <ul>${s.bullets.map((b) => `<li>${escapeHtml(b)}</li>`).join('')}</ul>
+      ${s.notes ? `<div class="notes">${escapeHtml(s.notes)}</div>` : ''}
     </section>`
     )
     .join('\n');
@@ -154,7 +168,7 @@ export function exportSlidesAsHtml(deckTitle: string, slides: SlideItem[], isRtl
 <html dir="${isRtl ? 'rtl' : 'ltr'}">
 <head>
 <meta charset="utf-8" />
-<title>${deckTitle}</title>
+<title>${safeDeckTitle}</title>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&family=Vazirmatn:wght@400;600;700&display=swap" rel="stylesheet" />
 <style>
   body { margin: 0; background: #faf9f6; font-family: 'Vazirmatn', 'Plus Jakarta Sans', sans-serif; color: #1c1917; }

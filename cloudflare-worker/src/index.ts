@@ -798,6 +798,13 @@ function getCorsHeaders(req: Request, env: Env): Record<string, string> {
   };
 }
 
+function sanitizeErrorText(raw: string): string {
+  return raw
+    .replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(/\b(AIza[0-9A-Za-z_-]{10,}|AQ\.[0-9A-Za-z_-]{10,}|gsk_[0-9A-Za-z_-]{10,}|sk-[0-9A-Za-z_-]{10,}|nvapi-[0-9A-Za-z_-]{10,}|tvly-[0-9A-Za-z_-]{10,}|hf_[0-9A-Za-z_-]{10,}|mstrl_[0-9A-Za-z_-]{10,})\b/g, '[REDACTED]')
+    .slice(0, 240);
+}
+
 function jsonResponse(
   body: Record<string, unknown>,
   status: number,
@@ -805,7 +812,13 @@ function jsonResponse(
 ): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json', ...cors },
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Cache-Control': 'no-store',
+      ...cors,
+    },
   });
 }
 
@@ -1473,6 +1486,11 @@ export default {
       return jsonResponse({ error: 'Not found.' }, 404, cors);
     }
 
+    const contentLength = Number(req.headers.get('Content-Length') || 0);
+    if (contentLength > 6 * 1024 * 1024) {
+      return jsonResponse({ error: 'Request payload too large (max 6 MB).' }, 413, cors);
+    }
+
     const authHeader = req.headers.get('Authorization') || '';
     if (!authHeader.startsWith('Bearer ')) {
       return jsonResponse({ error: 'Missing Authorization Bearer token.' }, 401, cors);
@@ -1687,7 +1705,8 @@ export default {
         }
 
         const errText = await upstream.text().catch(() => '');
-        lastError = errText.slice(0, 240) || `Provider ${c.provider} returned HTTP ${upstream.status}`;
+        lastError =
+          sanitizeErrorText(errText) || `Provider ${c.provider} returned HTTP ${upstream.status}`;
         if (upstream.status === 429 || upstream.status === 402 || upstream.status === 403) {
           markKeyCooldown(c.provider, apiKey, upstream.status, errText);
         }
