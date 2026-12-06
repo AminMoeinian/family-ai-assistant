@@ -49,6 +49,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { AdminPanel } from './components/AdminPanel';
 import { UsageReportView } from './components/UsageReportView';
 import { CoworkView } from './components/CoworkView';
+import { ProjectWorkspaceView } from './components/ProjectWorkspaceView';
 
 interface ParsedRoute {
   view: 'chat' | 'admin' | 'usage' | 'cowork';
@@ -597,36 +598,72 @@ export const App: React.FC = () => {
         onSignOut={() => signOutUser()}
       />
 
-      <ChatView
-        profile={profile}
-        models={visibleModels}
-        selectedModelId={selectedModelId}
-        onSelectModel={setSelectedModelId}
-        thinkingEffort={thinkingEffort}
-        onSelectThinkingEffort={(eff) => {
-          setThinkingEffort(eff);
-          localStorage.setItem('hearth-thinking', eff);
-        }}
-        enableWebSearch={enableWebSearch}
-        onToggleWebSearch={() => setEnableWebSearch((w) => !w)}
-        onOpenCowork={() => navigateTo('cowork')}
-        activeProject={activeProject}
-        messages={messages}
-        streamingText={streamingText}
-        isStreaming={isStreaming}
-        error={chatError}
-        memoryToast={memoryToast}
-        memoryCount={memories.length}
-        darkMode={darkMode}
-        onToggleDarkMode={() => setDarkMode((d) => !d)}
-        onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onEditProject={(proj) => setProjectModalState({ open: true, editing: proj })}
-        onSendMessage={handleSendMessage}
-        onEditMessage={handleEditMessage}
-        onStopStreaming={handleStopStreaming}
-        onRegenerate={handleRegenerate}
-      />
+      {activeProject && !activeChatId ? (
+        <ProjectWorkspaceView
+          project={activeProject}
+          projectChats={chats.filter((c) => c.projectId === activeProject.id)}
+          otherChats={chats.filter((c) => c.projectId !== activeProject.id)}
+          models={visibleModels}
+          selectedModelId={selectedModelId}
+          onSelectModel={setSelectedModelId}
+          onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          onSelectChat={(chatId) => {
+            setActiveChatId(chatId);
+            setChatError(null);
+            pushHashRoute(`/chat/${encodeURIComponent(chatId)}`);
+          }}
+          onDeleteChat={async (chatId) => {
+            await deleteChatThread(authUser.uid, chatId);
+          }}
+          onMoveChatToProject={async (chatId, projectId) => {
+            await updateChatThread(authUser.uid, chatId, { projectId });
+          }}
+          onStartChatInProject={(promptText) => handleSendMessage(promptText, [])}
+          onUpdateProject={async (updated) => {
+            await saveProject(authUser.uid, {
+              id: updated.id,
+              name: updated.name,
+              description: updated.description,
+              color: updated.color,
+              type: updated.type,
+              systemInstructions: updated.systemInstructions,
+              contextFiles: updated.contextFiles,
+            });
+          }}
+          onOpenProjectModal={(proj) => setProjectModalState({ open: true, editing: proj })}
+        />
+      ) : (
+        <ChatView
+          profile={profile}
+          models={visibleModels}
+          selectedModelId={selectedModelId}
+          onSelectModel={setSelectedModelId}
+          thinkingEffort={thinkingEffort}
+          onSelectThinkingEffort={(eff) => {
+            setThinkingEffort(eff);
+            localStorage.setItem('hearth-thinking', eff);
+          }}
+          enableWebSearch={enableWebSearch}
+          onToggleWebSearch={() => setEnableWebSearch((w) => !w)}
+          onOpenCowork={() => navigateTo('cowork')}
+          activeProject={activeProject}
+          messages={messages}
+          streamingText={streamingText}
+          isStreaming={isStreaming}
+          error={chatError}
+          memoryToast={memoryToast}
+          memoryCount={memories.length}
+          darkMode={darkMode}
+          onToggleDarkMode={() => setDarkMode((d) => !d)}
+          onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onEditProject={(proj) => setProjectModalState({ open: true, editing: proj })}
+          onSendMessage={handleSendMessage}
+          onEditMessage={handleEditMessage}
+          onStopStreaming={handleStopStreaming}
+          onRegenerate={handleRegenerate}
+        />
+      )}
 
       {projectModalState.open && (
         <ProjectModal
