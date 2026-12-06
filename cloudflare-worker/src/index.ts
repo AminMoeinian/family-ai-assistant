@@ -805,6 +805,51 @@ function sanitizeErrorText(raw: string): string {
     .slice(0, 240);
 }
 
+// =============================================================================
+// Abuse Guards (defense-in-depth, per Worker isolate)
+// =============================================================================
+
+const VALID_PROVIDERS = new Set<string>([
+  'auto', 'gemini', 'groq', 'cerebras', 'openrouter', 'mistral',
+  'nvidia', 'huggingface', 'cohere', 'openai', 'anthropic',
+]);
+
+/** Model IDs are interpolated into upstream URLs/bodies — allow only safe characters. */
+function isSafeModelId(id: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._:\/@+-]{0,119}$/.test(id) && !id.includes('..');
+}
+
+/** Per-user burst limiter: max N requests per rolling minute (per isolate). */
+const burstWindow = new Map<string, number[]>();
+function isBurstLimited(uid: string, maxPerMinute: number): boolean {
+  const now = Date.now();
+  const recent = (burstWindow.get(uid) || []).filter((t) => now - t < 60_000);
+  if (recent.length >= maxPerMinute) {
+    burstWindow.set(uid, recent);
+    return true;
+  }
+  recent.push(now);
+  burstWindow.set(uid, recent);
+  if (burstWindow.size > 500) {
+    for (const [k, v] of burstWindow) if (!v.some((t) => now - t < 60_000)) burstWindow.delete(k);
+  }
+  return false;
+}
+
+/** Server-side daily counter (per isolate) so skipping the client-side increment can't bypass quota. */
+const serverDailyCount = new Map<string, number>();
+function bumpServerDaily(uid: string, today: string): number {
+  const k = `${today}|${uid}`;
+  const next = (serverDailyCount.get(k) || 0) + 1;
+  serverDailyCount.set(k, next);
+  if (serverDailyCount.size > 1000) {
+    for (const key of serverDailyCount.keys()) if (!key.startsWith(today)) serverDailyCount.delete(key);
+  }
+  return next;
+}
+
+let modelsCache: { data: Record<string, unknown>; expiresAt: number } | null = null;
+
 function jsonResponse(
   body: Record<string, unknown>,
   status: number,
@@ -858,6 +903,7 @@ async function verifyFirebaseIdToken(
   token: string,
   projectId: string
 ): Promise<{ uid: string; email: string }> {
+  if (!token || token.length > 4096) throw new Error('Malformed token.');
   const parts = token.split('.');
   if (parts.length !== 3) throw new Error('Malformed token.');
 
@@ -877,6 +923,7 @@ async function verifyFirebaseIdToken(
   if (header.alg !== 'RS256' || !header.kid) throw new Error('Invalid token algorithm.');
   const nowSec = Math.floor(Date.now() / 1000);
   if (!payload.exp || payload.exp < nowSec) throw new Error('Token expired.');
+  if (payload.iat && payload.iat > nowSec + 300) throw new Error('Token issued in the future.');
   if (!payload.sub) throw new Error('Missing subject.');
   if (payload.aud !== projectId) throw new Error('Invalid token audience.');
   if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
@@ -1460,6 +1507,10 @@ export default {
 
     // 2. Live model discovery across all configured providers (returns ONLY model IDs, NEVER keys!)
     if (url.pathname === '/models' && req.method === 'GET') {
+      // Cache for 10 minutes so this public endpoint can't be used to burn upstream quota
+      if (modelsCache && modelsCache.expiresAt > Date.now()) {
+        return jsonResponse(modelsCache.data, 200, cors);
+      }
       const targetProviders: ProviderId[] = [
         'gemini',
         'groq',
@@ -1478,7 +1529,9 @@ export default {
       for (const [p, list] of entries) {
         if (list.length > 0) modelsByProvider[p] = list;
       }
-      return jsonResponse({ ok: true, models: modelsByProvider }, 200, cors);
+      const modelsPayload = { ok: true, models: modelsByProvider };
+      modelsCache = { data: modelsPayload, expiresAt: Date.now() + 10 * 60 * 1000 };
+      return jsonResponse(modelsPayload, 200, cors);
     }
 
     // 3. Authenticated chat proxy (`POST /chat`)
@@ -1501,11 +1554,8 @@ export default {
     try {
       verified = await verifyFirebaseIdToken(idToken, env.FIREBASE_PROJECT_ID);
     } catch (err) {
-      return jsonResponse(
-        { error: err instanceof Error ? err.message : 'Invalid auth token.' },
-        401,
-        cors
-      );
+      const msg = err instanceof Error && err.message === 'Token expired.' ? 'Token expired.' : 'Invalid or expired sign-in token. Please sign in again.';
+      return jsonResponse({ error: msg }, 401, cors);
     }
 
     const member = await fetchApprovedMember(env.FIREBASE_PROJECT_ID, verified.uid, idToken);
@@ -1517,8 +1567,20 @@ export default {
       );
     }
 
+    if (member.role !== 'admin' && isBurstLimited(member.uid, 20)) {
+      return jsonResponse(
+        { error: 'Too many requests in a short time. Please wait a minute and try again.' },
+        429,
+        cors
+      );
+    }
+
     const today = new Date().toISOString().slice(0, 10);
-    const usedToday = member.dailyUsageDate === today ? member.dailyUsageCount : 0;
+    // A future-dated usage record (tampered) must never reset the quota to zero.
+    const tamperedDate = member.dailyUsageDate > today;
+    const firestoreUsed = member.dailyUsageDate === today ? member.dailyUsageCount : 0;
+    const serverUsed = member.role === 'admin' ? 0 : bumpServerDaily(member.uid, today) - 1;
+    const usedToday = tamperedDate ? Number.MAX_SAFE_INTEGER : Math.max(firestoreUsed, Math.floor(serverUsed / 3)); // server counter also sees background calls (memory/title), so allow 3x headroom
     if (member.role !== 'admin' && usedToday >= member.dailyLimit) {
       return jsonResponse(
         {
@@ -1529,7 +1591,18 @@ export default {
       );
     }
 
-    const body = (await req.json().catch(() => null)) as {
+    // Enforce size on the actual body too (chunked uploads have no Content-Length)
+    const rawBody = await req.text().catch(() => '');
+    if (rawBody.length > 6 * 1024 * 1024) {
+      return jsonResponse({ error: 'Request payload too large (max 6 MB).' }, 413, cors);
+    }
+    const body = ((): unknown => {
+      try {
+        return JSON.parse(rawBody);
+      } catch {
+        return null;
+      }
+    })() as {
       provider?: ProviderId;
       modelId?: string;
       systemPrompt?: string;
@@ -1541,6 +1614,30 @@ export default {
     } | null;
 
     if (!body || !body.provider || !body.modelId || !Array.isArray(body.messages)) {
+      return jsonResponse({ error: 'Invalid chat request payload.' }, 400, cors);
+    }
+    if (
+      typeof body.provider !== 'string' ||
+      typeof body.modelId !== 'string' ||
+      !VALID_PROVIDERS.has(body.provider) ||
+      !isSafeModelId(body.modelId)
+    ) {
+      return jsonResponse({ error: 'Invalid provider or model.' }, 400, cors);
+    }
+    // Non-admins may only use free OpenRouter models (prevents draining any OpenRouter credit)
+    if (member.role !== 'admin' && body.provider === 'openrouter' && !body.modelId.endsWith(':free')) {
+      return jsonResponse({ error: 'This model is not available on the shared family plan.' }, 403, cors);
+    }
+    // Keep only well-formed turns, cap history length
+    body.messages = body.messages
+      .filter(
+        (m) =>
+          m &&
+          (m.role === 'user' || m.role === 'assistant') &&
+          typeof m.content === 'string'
+      )
+      .slice(-80);
+    if (body.messages.length === 0) {
       return jsonResponse({ error: 'Invalid chat request payload.' }, 400, cors);
     }
 
@@ -1698,6 +1795,8 @@ export default {
               headers: {
                 'Content-Type': 'text/event-stream; charset=utf-8',
                 'Cache-Control': 'no-cache, no-transform',
+                'X-Content-Type-Options': 'nosniff',
+                'Referrer-Policy': 'no-referrer',
                 ...cors,
               },
             }
