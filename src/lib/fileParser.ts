@@ -1,8 +1,4 @@
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { ChatAttachment } from '../types';
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 const MAX_EXTRACTED_CHARS = 60_000;
 const MAX_CHAT_FILE_CHARS = 30_000;
@@ -107,6 +103,11 @@ export async function extractTextFromFile(file: File): Promise<string> {
   const lower = file.name.toLowerCase();
 
   if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
+    const [pdfjsLib, workerMod] = await Promise.all([
+      import('pdfjs-dist'),
+      import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+    ]);
+    pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
     const buffer = await file.arrayBuffer();
     const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
     const chunks: string[] = [];

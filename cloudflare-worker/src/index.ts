@@ -592,8 +592,9 @@ const FREE_FAILOVER_CHAIN: Array<{ provider: ProviderId; modelId: string }> = [
 
 /**
  * Smart Automatic Web Search Classifier (zero latency, Persian + English):
- * Decides whether a user prompt genuinely needs live web info (news, prices, people,
- * places, current events, dates, explicit lookups) so Web Search activates automatically!
+ * High-recall detector for real-world factual questions (people, dates, history, news,
+ * prices, weather, places, products, comparisons, explicit searches) while skipping
+ * pure coding, translation, creative writing, and casual greetings.
  */
 function shouldAutoWebSearch(messages: ChatTurn[], env: Env): boolean {
   const hasRealSearchApi =
@@ -609,44 +610,64 @@ function shouldAutoWebSearch(messages: ChatTurn[], env: Env): boolean {
 
   const lower = text.toLowerCase();
 
-  // Explicit search request always triggers
+  // 1. Explicit search request ALWAYS triggers
   if (
-    /(سرچ کن|جستجو کن|توی اینترنت|در اینترنت|از گوگل|گوگل کن|آنلاین چک کن|\bgoogle\b|\bsearch\b|\blook up\b|\bfind online\b|\bcheck online\b)/i.test(
+    /(سرچ|جستجو|توی اینترنت|در اینترنت|از گوگل|گوگل کن|آنلاین چک کن|\bgoogle\b|\bsearch\b|\blook up\b|\bfind online\b|\bcheck online\b)/i.test(
       lower
     )
   ) {
     return true;
   }
 
-  // Skip auto-search for pasted long code/documents/translations unless explicitly requested above
+  // 2. Skip pure greetings, code blocks, long pasted texts, files, translations, or creative writing
   if (
     text.includes('```') ||
-    text.length > 420 ||
+    text.length > 360 ||
     (lastUser.attachments && lastUser.attachments.length > 0) ||
-    /^(translate|ترجمه کن|خلاصه کن|summarize|rewrite|بازنویسی|fix this|debug|write a poem|شعر بگو|داستان بنویس)/i.test(
+    /^(سلام|درود|خوبی|چطوری|چخبرا|مرسی|ممنون|تشکر|ممنونم|دمت گرم|عالیه|اوکی|باشه|hi|hello|hey|thanks|thank you|ok|okay|bye)[!?.؟\s]*$/i.test(
+      lower
+    ) ||
+    /^(translate|ترجمه|خلاصه کن|خلاصه‌سازی|summarize|rewrite|بازنویسی|ویرایش کن|اصلاح کن|fix this|debug|write a |بنوس|بنویس|یه شعر|شعر بگو|داستان بنویس|کد بنویس|create a |generate a )/i.test(
       lower
     )
   ) {
     return false;
   }
 
-  // Current events, prices, weather, sports, recent years (2025/2026 / ۱۴۰۴/۱۴۰۵)
-  const needsLiveFacts =
-    /(امروز|الان|دیروز|جدیدترین|آخرین خبر|اخبار|قیمت|نرخ|دلار|یورو|طلا|سکه|بیت ?کوین|بیت‌کوین|تتر|بورس|آب ?و ?هوا|هواشناسی|نتیجه بازی|جدول لیگ|ساعت الان|۲۰۲۵|۲۰۲۶|۱۴۰۴|۱۴۰۵)/.test(
+  // 3. Current events, prices, weather, sports, recent years
+  if (
+    /(امروز|الان|دیروز|امسال|پارسال|جدیدترین|آخرین|اخبار|خبر|قیمت|نرخ|دلار|یورو|طلا|سکه|بیت ?کوین|بیت‌کوین|تتر|بورس|آب ?و ?هوا|هواشناسی|نتیجه|بازی|لیگ|قهرمان|جام|ساعت الان|۲۰۲۴|۲۰۲۵|۲۰۲۶|۱۴۰۳|۱۴۰۴|۱۴۰۵)/.test(
       lower
     ) ||
-    /\b(today|right now|latest|breaking|current|news|price|cost|weather|forecast|score|standings|who won|release date|launched|2025|2026|stock price|bitcoin|btc|eth|usd|exchange rate|near me|open hours)\b/.test(
+    /\b(today|right now|latest|breaking|current|news|price|cost|weather|forecast|score|standings|who won|release date|launched|2024|2025|2026|stock|bitcoin|btc|eth|usd|exchange rate|near me|open hours)\b/.test(
       lower
-    );
-  if (needsLiveFacts) return true;
+    )
+  ) {
+    return true;
+  }
 
-  // People / entities / places lookup ("کیه", "کیست", "who is", "where is", websites)
-  const isEntityLookup =
-    /(کیه|کیست|چه کسی|کجاست|آدرس|شماره تلفن|سایت رسمی|وبسایت|بیوگرافی|معرفی کن)/.test(lower) ||
-    /\b(who is|who was|where is|official site|official website|linkedin|github profile|biography of|ceo of|founder of)\b/.test(
+  // 4. People, biography, dates, history, places, products, comparisons, factual lookups
+  if (
+    /(کیه|کیست|چه کسی|چه سالی|کی مرد|کی فوت|فوت کرد|درگذشت|متولد|تولد|چند سالشه|سنش|کجاست|کجا|آدرس|تلفن|سایت|وبسایت|بیوگرافی|معرفی|رئیس|مدیرعامل|موسس|سازنده|کارگردان|بازیگر|خواننده|نویسنده|مخترع|فوتبالیست|ورزشکار|شرکت|برند|گوشی|ماشین|نسخه|بهترین|مقایسه|تفاوت|جمعیت|پایتخت|فاصله)/.test(
       lower
-    );
-  return isEntityLookup;
+    ) ||
+    /\b(who is|who was|when did|what year|how old|born|died|where is|what happened|official site|official website|linkedin|github|biography|ceo of|founder of|president of|director of|specs|review of|best | vs |compare|population of|capital of)\b/.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+
+  // 5. Any concise question ending with ? or ؟ (likely a real-world factual lookup)
+  if ((text.endsWith('?') || text.endsWith('؟')) && text.length <= 160) {
+    const isMathOrCode =
+      /\b(code|function|react|python|typescript|javascript|css|html|sql|regex|solve|calculate|integral|derivative)\b/.test(
+        lower
+      ) || /(کد|تابع|ارور|خطا|معادله|انتگرال|مشتق|پایتون|ری‌اکت)/.test(lower);
+    if (!isMathOrCode) return true;
+  }
+
+  return false;
 }
 
 /**
@@ -689,28 +710,22 @@ function pickAutoCandidates(
       { provider: 'anthropic', modelId: 'claude-sonnet-4-5' },
     ];
   } else if (enableWebSearch) {
-    // Best synthesis models for grounded live web search results
+    // Fast + smart synthesis models for grounded live web search results
     ranked = [
-      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-      { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
-      { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
       { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
-      { provider: 'nvidia', modelId: 'mistralai/mistral-large-4-1t-a52b' },
+      { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
+      { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
     ];
   } else if (effort === 'high' || isCodingOrMath || hasFile || text.length > 400) {
-    // Strongest frontier reasoning & coding pool (rotates across Hydrogen, Kimi K3.1 Pro, Mistral Large 4 1T)
-    const heavySlot = Date.now() % 3;
-    const heavyTop: Array<{ provider: ProviderId; modelId: string }> = [
-      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-      { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
-      { provider: 'nvidia', modelId: 'mistralai/mistral-large-4-1t-a52b' },
-    ];
+    // Strongest frontier reasoning & coding pool (fast-first: Hydrogen / Groq Qwen / Kimi K3.1 / Mistral 1T)
     ranked = [
-      ...heavyTop.slice(heavySlot),
-      ...heavyTop.slice(0, heavySlot),
+      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
       { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
+      { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
       { provider: 'groq', modelId: 'openai/gpt-oss-120b' },
+      { provider: 'nvidia', modelId: 'mistralai/mistral-large-4-1t-a52b' },
       { provider: 'openrouter', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
       { provider: 'cohere', modelId: 'command-a-reasoning-08-2025' },
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
@@ -721,50 +736,45 @@ function pickAutoCandidates(
     ranked = isTranslate
       ? [
           { provider: 'cohere', modelId: 'command-a-translate-08-2025' },
+          { provider: 'gemini', modelId: 'gemini-3.8-flash' },
           { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
           { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
-          { provider: 'nvidia', modelId: 'mistralai/mistral-large-4-1t-a52b' },
-          { provider: 'gemini', modelId: 'gemini-3.8-flash' },
         ]
       : [
-          { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-          { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
-          { provider: 'nvidia', modelId: 'mistralai/mistral-large-4-1t-a52b' },
           { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+          { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
+          { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
           { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
         ];
   } else if (effort === 'low' || text.length < 90) {
-    // Rotate quick tasks across 5 ultra-fast high-quota models across 4 providers!
-    const slot = Date.now() % 5;
+    // Rotate quick tasks across the fastest sub-second models!
+    const slot = Date.now() % 3;
     const fastPool: Array<{ provider: ProviderId; modelId: string }> = [
       { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
       { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
-      { provider: 'nvidia', modelId: 'z-ai/glm-5.3-flash' },
       { provider: 'groq', modelId: 'openai/gpt-oss-20b' },
-      { provider: 'nvidia', modelId: 'minimaxai/minimax-m3.1-flash' },
     ];
     ranked = [
       ...fastPool.slice(slot),
       ...fastPool.slice(0, slot),
-      { provider: 'openrouter', modelId: 'baidu/ernie-5.5-flash-preview:free' },
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+      { provider: 'nvidia', modelId: 'z-ai/glm-5.3-flash' },
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
     ];
   } else {
-    // Everyday balanced queries rotate across top fast/flagship models across all 5 active pools!
-    const slot = Date.now() % 4;
+    // Everyday balanced queries stay strictly on sub-second / fast-TTFB models (zero 20s cold-start queues!)
+    const slot = Date.now() % 3;
     const midPool: Array<{ provider: ProviderId; modelId: string }> = [
-      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
       { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
+      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
       { provider: 'cohere', modelId: 'command-a-plus-05-2026' },
-      { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
     ];
     ranked = [
       ...midPool.slice(slot),
       ...midPool.slice(0, slot),
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-      { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
       { provider: 'groq', modelId: 'openai/gpt-oss-120b' },
+      { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
     ];
   }
 
@@ -911,11 +921,17 @@ interface VerifiedMember {
   dailyUsageCount: number;
 }
 
+const memberCache = new Map<string, { member: VerifiedMember; expiresAt: number }>();
+
 async function fetchApprovedMember(
   projectId: string,
   uid: string,
   idToken: string
 ): Promise<VerifiedMember | null> {
+  const cached = memberCache.get(uid);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.member;
+  }
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     projectId
   )}/databases/(default)/documents/users/${encodeURIComponent(uid)}`;
@@ -950,7 +966,11 @@ async function fetchApprovedMember(
   const dailyUsageDate = f.dailyUsage?.mapValue?.fields?.date?.stringValue || '';
   const dailyUsageCount = Number(f.dailyUsage?.mapValue?.fields?.count?.integerValue ?? 0);
 
-  return { uid, role, status, dailyLimit, dailyUsageDate, dailyUsageCount };
+  const result: VerifiedMember = { uid, role, status, dailyLimit, dailyUsageDate, dailyUsageCount };
+  if (status === 'approved') {
+    memberCache.set(uid, { member: result, expiresAt: Date.now() + 30_000 });
+  }
+  return result;
 }
 
 // =============================================================================
@@ -1165,8 +1185,10 @@ async function openUpstreamStream(opts: {
           ? 1024
           : 0
         : opts.thinkingEffort === 'high'
-          ? 8192
-          : 2048;
+          ? 4096
+          : isNeon
+            ? 1024
+            : 512;
     return fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1608,16 +1630,39 @@ export default {
 
       for (const apiKey of apiKeys) {
         const wantGeminiTool = useNativeGeminiGoogleSearch && c.provider === 'gemini';
-        let upstream = await openUpstreamStream({
-          provider: c.provider,
-          modelId: c.modelId,
-          apiKey,
-          systemPrompt: effectiveSystemPrompt,
-          messages: body.messages,
-          thinkingEffort: effort,
-          enableWebSearch: wantGeminiTool,
-          origin: req.headers.get('Origin') || '',
-        });
+        // Strict TTFB timeout so a slow cold-start provider never hangs the user for 30s!
+        const ttfbMs =
+          c.provider === 'nvidia' || c.provider === 'openrouter' ? 11_000 : 15_000;
+        let upstream: Response;
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), ttfbMs);
+          try {
+            upstream = await Promise.race([
+              openUpstreamStream({
+                provider: c.provider,
+                modelId: c.modelId,
+                apiKey,
+                systemPrompt: effectiveSystemPrompt,
+                messages: body.messages,
+                thinkingEffort: effort,
+                enableWebSearch: wantGeminiTool,
+                origin: req.headers.get('Origin') || '',
+              }),
+              new Promise<never>((_, reject) => {
+                controller.signal.addEventListener('abort', () =>
+                  reject(new Error(`Upstream TTFB timeout (${ttfbMs}ms)`))
+                );
+              }),
+            ]);
+          } finally {
+            clearTimeout(timer);
+          }
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : 'Upstream timeout';
+          markKeyCooldown(c.provider, apiKey, 429, lastError);
+          continue;
+        }
 
         // If Gemini native google_search tool failed (e.g. free-tier 429/400), retry the SAME Gemini model without tools instead of dumping onto Groq!
         if (!upstream.ok && wantGeminiTool && (upstream.status === 400 || upstream.status === 403 || upstream.status === 429)) {
