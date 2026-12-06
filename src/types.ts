@@ -99,10 +99,46 @@ export interface ChatThread {
   updatedAt: number;
 }
 
+export interface ChatAttachment {
+  id: string;
+  kind: 'image' | 'file';
+  name: string;
+  mimeType: string;
+  size: number;
+  /** Base64 data URL (compressed JPEG/WebP) for image attachments */
+  dataUrl?: string;
+  /** Extracted text content for PDF / text / code attachments */
+  extractedText?: string;
+}
+
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  estimated?: boolean;
+  usedPersonalKey?: boolean;
+}
+
+export interface UsageLogEntry {
+  id: string;
+  uid?: string;
+  modelId: string;
+  modelLabel: string;
+  provider: string;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  usedPersonalKey: boolean;
+  date: string; // YYYY-MM-DD (UTC)
+  createdAt: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  attachments?: ChatAttachment[];
+  usage?: TokenUsage;
   modelId?: string;
   modelLabel?: string;
   createdAt: number;

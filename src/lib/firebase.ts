@@ -20,6 +20,7 @@ import {
   getDoc,
   getDocs,
   getFirestore,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -31,6 +32,7 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import type {
+  ChatAttachment,
   ChatMessage,
   ChatThread,
   MemoryCategory,
@@ -39,6 +41,8 @@ import type {
   ProjectItem,
   SharedProviderKeys,
   SharedProvidersConfig,
+  TokenUsage,
+  UsageLogEntry,
   UserAiSettings,
   UserMemory,
   UserProfile,
@@ -435,6 +439,13 @@ export function subscribeMessages(
           id: d.id,
           role: data.role === 'assistant' ? 'assistant' : 'user',
           content: String(data.content || ''),
+          attachments: Array.isArray(data.attachments)
+            ? (data.attachments as ChatAttachment[])
+            : undefined,
+          usage:
+            data.usage && typeof data.usage === 'object'
+              ? (data.usage as TokenUsage)
+              : undefined,
           modelId: typeof data.modelId === 'string' ? data.modelId : undefined,
           modelLabel: typeof data.modelLabel === 'string' ? data.modelLabel : undefined,
           createdAt: Number(data.createdAt) || Date.now(),
@@ -456,6 +467,30 @@ export async function addChatMessage(
     {
       role: msg.role,
       content: msg.content.slice(0, 100000),
+      ...(msg.attachments && msg.attachments.length > 0
+        ? {
+            attachments: msg.attachments.slice(0, 5).map((a) => ({
+              id: a.id,
+              kind: a.kind,
+              name: a.name.slice(0, 160),
+              mimeType: a.mimeType.slice(0, 80),
+              size: a.size,
+              ...(a.dataUrl ? { dataUrl: a.dataUrl } : {}),
+              ...(a.extractedText ? { extractedText: a.extractedText.slice(0, 25000) } : {}),
+            })),
+          }
+        : {}),
+      ...(msg.usage
+        ? {
+            usage: {
+              inputTokens: Math.max(0, Math.round(msg.usage.inputTokens)),
+              outputTokens: Math.max(0, Math.round(msg.usage.outputTokens)),
+              totalTokens: Math.max(0, Math.round(msg.usage.totalTokens)),
+              estimated: Boolean(msg.usage.estimated),
+              usedPersonalKey: Boolean(msg.usage.usedPersonalKey),
+            },
+          }
+        : {}),
       ...(msg.modelId ? { modelId: msg.modelId } : {}),
       ...(msg.modelLabel ? { modelLabel: msg.modelLabel } : {}),
       createdAt: msg.createdAt,
@@ -693,4 +728,98 @@ export async function recordSharedDailyUsage(profile: UserProfile): Promise<void
   }).catch(() => {
     // Non-blocking if concurrent tab already updated
   });
+}
+
+// =============================================================================
+// Token Usage Logs (`users/{uid}/usage_logs` — zero message content!)
+// =============================================================================
+
+export async function recordUsageLog(
+  uid: string,
+  entry: Omit<UsageLogEntry, 'id' | 'uid' | 'date' | 'createdAt'>
+): Promise<void> {
+  await addDoc(collection(requireDb(), 'users', uid, 'usage_logs'), {
+    modelId: entry.modelId.slice(0, 120),
+    modelLabel: entry.modelLabel.slice(0, 120),
+    provider: entry.provider.slice(0, 60),
+    inputTokens: Math.max(0, Math.round(entry.inputTokens)),
+    outputTokens: Math.max(0, Math.round(entry.outputTokens)),
+    totalTokens: Math.max(0, Math.round(entry.totalTokens)),
+    usedPersonalKey: Boolean(entry.usedPersonalKey),
+    date: todayUtc(),
+    createdAt: Date.now(),
+  }).catch(() => {
+    // Non-blocking telemetry
+  });
+}
+
+export function subscribeUserUsageLogs(
+  uid: string,
+  callback: (logs: UsageLogEntry[]) => void
+): () => void {
+  const q = query(
+    collection(requireDb(), 'users', uid, 'usage_logs'),
+    orderBy('createdAt', 'desc'),
+    limit(500)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      callback(
+        snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            uid,
+            modelId: String(data.modelId || ''),
+            modelLabel: String(data.modelLabel || data.modelId || ''),
+            provider: String(data.provider || ''),
+            inputTokens: Number(data.inputTokens || 0),
+            outputTokens: Number(data.outputTokens || 0),
+            totalTokens: Number(data.totalTokens || 0),
+            usedPersonalKey: Boolean(data.usedPersonalKey),
+            date: String(data.date || todayUtc()),
+            createdAt: Number(data.createdAt || Date.now()),
+          };
+        })
+      );
+    },
+    () => callback([])
+  );
+}
+
+export async function fetchFamilyUsageLogs(users: UserProfile[]): Promise<UsageLogEntry[]> {
+  const firestore = requireDb();
+  const all: UsageLogEntry[] = [];
+  await Promise.all(
+    users.map(async (u) => {
+      try {
+        const q = query(
+          collection(firestore, 'users', u.uid, 'usage_logs'),
+          orderBy('createdAt', 'desc'),
+          limit(300)
+        );
+        const snap = await getDocs(q);
+        for (const d of snap.docs) {
+          const data = d.data();
+          all.push({
+            id: d.id,
+            uid: u.uid,
+            modelId: String(data.modelId || ''),
+            modelLabel: String(data.modelLabel || data.modelId || ''),
+            provider: String(data.provider || ''),
+            inputTokens: Number(data.inputTokens || 0),
+            outputTokens: Number(data.outputTokens || 0),
+            totalTokens: Number(data.totalTokens || 0),
+            usedPersonalKey: Boolean(data.usedPersonalKey),
+            date: String(data.date || todayUtc()),
+            createdAt: Number(data.createdAt || Date.now()),
+          });
+        }
+      } catch {
+        // ignore
+      }
+    })
+  );
+  return all.sort((a, b) => b.createdAt - a.createdAt);
 }

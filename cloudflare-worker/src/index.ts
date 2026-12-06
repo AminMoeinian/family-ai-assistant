@@ -33,9 +33,34 @@ type ProviderId =
   | 'openai'
   | 'anthropic';
 
+interface ChatAttachment {
+  kind: 'image' | 'file';
+  name: string;
+  mimeType: string;
+  dataUrl?: string;
+  extractedText?: string;
+}
+
 interface ChatTurn {
   role: 'user' | 'assistant';
   content: string;
+  attachments?: ChatAttachment[];
+}
+
+function buildTextWithFiles(turn: ChatTurn): string {
+  const fileBlocks = (turn.attachments || [])
+    .filter((a) => a.kind === 'file' && a.extractedText)
+    .map((a) => `--- Attached File: ${a.name} ---\n${a.extractedText!.slice(0, 30000)}`)
+    .join('\n\n');
+  const main = (turn.content || '').slice(0, 32000);
+  if (!fileBlocks) return main;
+  return main ? `${fileBlocks}\n\n${main}` : fileBlocks;
+}
+
+function parseDataUrl(dataUrl: string): { mimeType: string; base64: string } | null {
+  const m = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
+  if (!m) return null;
+  return { mimeType: m[1], base64: m[2] };
 }
 
 const OPENAI_ENDPOINTS: Partial<Record<ProviderId, string>> = {
@@ -282,10 +307,27 @@ async function openUpstreamStream(opts: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: opts.systemPrompt }] },
-        contents: opts.messages.slice(-30).map((m) => ({
-          role: m.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: m.content.slice(0, 32000) }],
-        })),
+        contents: opts.messages.slice(-30).map((m) => {
+          const parts: Array<Record<string, unknown>> = [];
+          for (const att of m.attachments || []) {
+            if (att.kind === 'image' && att.dataUrl) {
+              const parsed = parseDataUrl(att.dataUrl);
+              if (parsed) {
+                parts.push({
+                  inlineData: { mimeType: parsed.mimeType, data: parsed.base64 },
+                });
+              }
+            }
+          }
+          const text = buildTextWithFiles(m);
+          if (text || parts.length === 0) {
+            parts.push({ text: text || 'Please describe this image.' });
+          }
+          return {
+            role: m.role === 'assistant' ? 'model' : 'user',
+            parts,
+          };
+        }),
       }),
     });
   }
@@ -303,10 +345,25 @@ async function openUpstreamStream(opts: {
         max_tokens: 4096,
         stream: true,
         system: opts.systemPrompt,
-        messages: opts.messages.slice(-30).map((m) => ({
-          role: m.role,
-          content: m.content.slice(0, 32000),
-        })),
+        messages: opts.messages.slice(-30).map((m) => {
+          const images = (m.attachments || []).filter((a) => a.kind === 'image' && a.dataUrl);
+          const text = buildTextWithFiles(m);
+          if (images.length === 0) {
+            return { role: m.role, content: text };
+          }
+          const blocks: Array<Record<string, unknown>> = [];
+          for (const img of images) {
+            const parsed = parseDataUrl(img.dataUrl!);
+            if (parsed) {
+              blocks.push({
+                type: 'image',
+                source: { type: 'base64', media_type: parsed.mimeType, data: parsed.base64 },
+              });
+            }
+          }
+          blocks.push({ type: 'text', text: text || 'Please analyze this image.' });
+          return { role: m.role, content: blocks };
+        }),
       }),
     });
   }
@@ -329,12 +386,24 @@ async function openUpstreamStream(opts: {
     body: JSON.stringify({
       model: opts.modelId,
       stream: true,
+      stream_options: { include_usage: true },
       messages: [
         { role: 'system', content: opts.systemPrompt },
-        ...opts.messages.slice(-30).map((m) => ({
-          role: m.role,
-          content: m.content.slice(0, 32000),
-        })),
+        ...opts.messages.slice(-30).map((m) => {
+          const images = (m.attachments || []).filter((a) => a.kind === 'image' && a.dataUrl);
+          const text = buildTextWithFiles(m);
+          if (images.length === 0) {
+            return { role: m.role, content: text };
+          }
+          const parts: Array<Record<string, unknown>> = [
+            { type: 'text', text: text || 'Please analyze this image.' },
+            ...images.map((img) => ({
+              type: 'image_url',
+              image_url: { url: img.dataUrl },
+            })),
+          ];
+          return { role: m.role, content: parts };
+        }),
       ],
     }),
   });
@@ -345,13 +414,28 @@ function normalizeSseStream(upstream: Response, provider: ProviderId): ReadableS
   const decoder = new TextDecoder('utf-8');
   const encoder = new TextEncoder();
   let buffer = '';
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
 
   return new ReadableStream({
     async pull(controller) {
       while (true) {
         const { value, done } = await reader.read();
         if (done) {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ done: true })}\n\n`));
+          const usagePayload =
+            totalTokens > 0 || inputTokens > 0 || outputTokens > 0
+              ? {
+                  inputTokens,
+                  outputTokens,
+                  totalTokens: totalTokens || inputTokens + outputTokens,
+                }
+              : undefined;
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ done: true, ...(usagePayload ? { usage: usagePayload } : {}) })}\n\n`
+            )
+          );
           controller.close();
           return;
         }
@@ -373,12 +457,31 @@ function normalizeSseStream(upstream: Response, provider: ProviderId): ReadableS
               if (Array.isArray(parts)) {
                 token = parts.map((p: { text?: string }) => p?.text || '').join('');
               }
+              if (parsed?.usageMetadata) {
+                inputTokens = Number(parsed.usageMetadata.promptTokenCount || inputTokens);
+                outputTokens = Number(parsed.usageMetadata.candidatesTokenCount || outputTokens);
+                totalTokens = Number(
+                  parsed.usageMetadata.totalTokenCount || inputTokens + outputTokens
+                );
+              }
             } else if (provider === 'anthropic') {
               if (parsed?.type === 'content_block_delta' && typeof parsed?.delta?.text === 'string') {
                 token = parsed.delta.text;
               }
+              if (parsed?.type === 'message_start' && parsed?.message?.usage) {
+                inputTokens = Number(parsed.message.usage.input_tokens || inputTokens);
+              }
+              if (parsed?.type === 'message_delta' && parsed?.usage) {
+                outputTokens = Number(parsed.usage.output_tokens || outputTokens);
+                totalTokens = inputTokens + outputTokens;
+              }
             } else {
               token = parsed?.choices?.[0]?.delta?.content || '';
+              if (parsed?.usage) {
+                inputTokens = Number(parsed.usage.prompt_tokens || inputTokens);
+                outputTokens = Number(parsed.usage.completion_tokens || outputTokens);
+                totalTokens = Number(parsed.usage.total_tokens || inputTokens + outputTokens);
+              }
             }
             if (token) {
               controller.enqueue(encoder.encode(`data: ${JSON.stringify({ token })}\n\n`));

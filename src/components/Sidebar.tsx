@@ -14,14 +14,17 @@ import {
   Pencil,
   Sparkles,
   X,
+  BarChart3,
 } from 'lucide-react';
-import type { ChatThread, ProjectItem, UserProfile } from '../types';
+import type { ChatThread, ProjectItem, UsageLogEntry, UserProfile } from '../types';
 import { useI18n } from '../i18n';
+import { formatTokensCompact } from './UsageReportView';
 
 interface SidebarProps {
   profile: UserProfile;
   chats: ChatThread[];
   projects: ProjectItem[];
+  usageLogs: UsageLogEntry[];
   activeChatId: string | null;
   activeProjectId: string | null;
   pendingCount?: number;
@@ -33,6 +36,7 @@ interface SidebarProps {
   onRenameChat: (chatId: string, newTitle: string) => void;
   onCreateProject: () => void;
   onEditProject: (project: ProjectItem) => void;
+  onOpenUsage: () => void;
   onOpenSettings: () => void;
   onOpenAdmin: () => void;
   onSignOut: () => void;
@@ -42,6 +46,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   profile,
   chats,
   projects,
+  usageLogs,
   activeChatId,
   activeProjectId,
   pendingCount = 0,
@@ -53,11 +58,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRenameChat,
   onCreateProject,
   onEditProject,
+  onOpenUsage,
   onOpenSettings,
   onOpenAdmin,
   onSignOut,
 }) => {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const [search, setSearch] = useState('');
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -84,6 +90,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
     profile.role === 'admin'
       ? 0
       : Math.min(100, Math.round((usedToday / Math.max(1, profile.dailyLimit)) * 100));
+
+  const tokenSummary = useMemo(() => {
+    let total = 0;
+    let today = 0;
+    for (const l of usageLogs) {
+      total += l.totalTokens;
+      if (l.date === todayStr) today += l.totalTokens;
+    }
+    return { total, today };
+  }, [usageLogs, todayStr]);
 
   const toggleProject = (id: string) => {
     setExpandedProjects((prev) => ({ ...prev, [id]: !(prev[id] ?? true) }));
@@ -338,8 +354,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* Bottom Footer: Quota, Admin, Settings, Profile */}
+      {/* Bottom Footer: Token Meter, Quota, Admin, Settings, Profile */}
       <div className="p-3 border-t border-[var(--border-subtle)] space-y-2">
+        {/* Compact Token Usage Meter + Report Shortcut */}
+        <button
+          type="button"
+          onClick={() => {
+            onOpenUsage();
+            onCloseMobile();
+          }}
+          className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] transition-colors cursor-pointer"
+          title={lang === 'fa' ? 'مشاهده گزارش کامل مصرف توکن' : 'View detailed token usage report'}
+        >
+          <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+            <BarChart3 className="w-3.5 h-3.5 text-[var(--accent)]" />
+            <span>{lang === 'fa' ? 'مصرف توکن' : 'Tokens'}</span>
+          </span>
+          <span className="font-mono-code font-semibold text-[var(--text-primary)]">
+            {formatTokensCompact(tokenSummary.total)}
+            <span className="text-[10px] font-normal text-[var(--text-secondary)] ms-1">
+              ({lang === 'fa' ? 'امروز' : 'today'} {formatTokensCompact(tokenSummary.today)})
+            </span>
+          </span>
+        </button>
+
         {profile.role !== 'admin' && (
           <div className="px-2.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
             <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)] mb-1">

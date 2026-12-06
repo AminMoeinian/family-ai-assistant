@@ -1,10 +1,12 @@
 import type {
+  ChatAttachment,
   MemoryCategory,
   ModelOption,
   PersonalModelOption,
   ProjectItem,
   ProviderId,
   SharedProvidersConfig,
+  TokenUsage,
   UserAiSettings,
   UserMemory,
   UserProfile,
@@ -51,15 +53,41 @@ export async function fetchProxyStatus(): Promise<{
   }
 }
 
+export interface StreamChatResult {
+  text: string;
+  usage: TokenUsage;
+}
+
+function estimateTokenCount(text: string): number {
+  if (!text) return 0;
+  // Persian/Arabic/non-ASCII chars average ~2.5 chars/token; ASCII ~4 chars/token
+  let nonAscii = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) > 127) nonAscii++;
+  }
+  const ascii = text.length - nonAscii;
+  return Math.max(1, Math.ceil(ascii / 4 + nonAscii / 2.4));
+}
+
+function estimateInputTokens(systemPrompt: string, messages: ChatTurnInput[]): number {
+  let total = estimateTokenCount(systemPrompt);
+  for (const m of messages.slice(-30)) {
+    total += estimateTokenCount(buildTextWithFiles(m));
+    const imgCount = (m.attachments || []).filter((a) => a.kind === 'image').length;
+    total += imgCount * 258; // standard vision tile token estimate
+  }
+  return total;
+}
+
 async function streamViaSecureProxy(opts: {
   provider: ProviderId;
   modelId: string;
   systemPrompt: string;
-  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  messages: ChatTurnInput[];
   supportsFailover?: boolean;
   signal?: AbortSignal;
   onToken: (token: string) => void;
-}): Promise<string> {
+}): Promise<{ text: string; usage?: TokenUsage }> {
   const proxyUrl = getProxyBaseUrl();
   if (!proxyUrl) {
     throw new Error(
@@ -95,6 +123,7 @@ async function streamViaSecureProxy(opts: {
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
   let fullText = '';
+  let capturedUsage: TokenUsage | undefined;
 
   try {
     while (true) {
@@ -110,15 +139,27 @@ async function streamViaSecureProxy(opts: {
         const jsonStr = line.slice(5).trim();
         if (!jsonStr) continue;
         try {
-          const evt = JSON.parse(jsonStr) as { token?: string; error?: string };
+          const evt = JSON.parse(jsonStr) as {
+            token?: string;
+            error?: string;
+            usage?: { inputTokens: number; outputTokens: number; totalTokens: number };
+          };
           if (evt.error) throw new Error(evt.error);
           if (typeof evt.token === 'string' && evt.token) {
             fullText += evt.token;
             opts.onToken(evt.token);
           }
+          if (evt.usage) {
+            capturedUsage = {
+              inputTokens: evt.usage.inputTokens,
+              outputTokens: evt.usage.outputTokens,
+              totalTokens: evt.usage.totalTokens,
+              estimated: false,
+              usedPersonalKey: false,
+            };
+          }
         } catch (e) {
           if (e instanceof Error && e.message !== 'Unexpected end of JSON input') {
-            // rethrow explicit proxy errors
             if (!jsonStr.startsWith('{') || jsonStr.endsWith('}')) throw e;
           }
         }
@@ -128,7 +169,7 @@ async function streamViaSecureProxy(opts: {
     reader.releaseLock();
   }
 
-  return fullText;
+  return { text: fullText, usage: capturedUsage };
 }
 
 const OPENAI_COMPAT_ENDPOINTS: Partial<Record<ProviderId, string>> = {
@@ -173,9 +214,31 @@ class ProviderHttpError extends Error {
   }
 }
 
+export interface ChatTurnInput {
+  role: 'user' | 'assistant';
+  content: string;
+  attachments?: ChatAttachment[];
+}
+
+function buildTextWithFiles(turn: ChatTurnInput): string {
+  const fileBlocks = (turn.attachments || [])
+    .filter((a) => a.kind === 'file' && a.extractedText)
+    .map((a) => `--- Attached File: ${a.name} ---\n${a.extractedText!.slice(0, 30000)}`)
+    .join('\n\n');
+  const main = (turn.content || '').slice(0, 32000);
+  if (!fileBlocks) return main;
+  return main ? `${fileBlocks}\n\n${main}` : fileBlocks;
+}
+
+function parseDataUrl(dataUrl: string): { mimeType: string; base64: string } | null {
+  const m = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
+  if (!m) return null;
+  return { mimeType: m[1], base64: m[2] };
+}
+
 export interface StreamChatParams {
   model: ModelOption | PersonalModelOption;
-  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  messages: ChatTurnInput[];
   profile: UserProfile;
   project?: ProjectItem | null;
   memories?: UserMemory[];
@@ -345,7 +408,7 @@ async function streamGemini(opts: {
   modelId: string;
   apiKey: string;
   systemPrompt: string;
-  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  messages: ChatTurnInput[];
   signal?: AbortSignal;
   onToken: (token: string) => void;
 }): Promise<string> {
@@ -354,10 +417,25 @@ async function streamGemini(opts: {
     effectiveModelId
   )}:streamGenerateContent?alt=sse&key=${encodeURIComponent(opts.apiKey)}`;
 
-  const contents = opts.messages.slice(-30).map((m) => ({
-    role: m.role === 'assistant' ? 'model' : 'user',
-    parts: [{ text: m.content.slice(0, 32000) }],
-  }));
+  const contents = opts.messages.slice(-30).map((m) => {
+    const parts: Array<Record<string, unknown>> = [];
+    for (const att of m.attachments || []) {
+      if (att.kind === 'image' && att.dataUrl) {
+        const parsed = parseDataUrl(att.dataUrl);
+        if (parsed) {
+          parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.base64 } });
+        }
+      }
+    }
+    const text = buildTextWithFiles(m);
+    if (text || parts.length === 0) {
+      parts.push({ text: text || 'Please analyze this image.' });
+    }
+    return {
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts,
+    };
+  });
 
   const res = await fetch(url, {
     method: 'POST',
@@ -421,7 +499,7 @@ async function streamOpenAiCompat(opts: {
   apiKey: string;
   baseUrl?: string;
   systemPrompt: string;
-  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  messages: ChatTurnInput[];
   signal?: AbortSignal;
   onToken: (token: string) => void;
 }): Promise<string> {
@@ -448,10 +526,20 @@ async function streamOpenAiCompat(opts: {
       stream: true,
       messages: [
         { role: 'system', content: opts.systemPrompt },
-        ...opts.messages.slice(-30).map((m) => ({
-          role: m.role,
-          content: m.content.slice(0, 32000),
-        })),
+        ...opts.messages.slice(-30).map((m) => {
+          const images = (m.attachments || []).filter((a) => a.kind === 'image' && a.dataUrl);
+          const text = buildTextWithFiles(m);
+          if (images.length === 0) {
+            return { role: m.role, content: text };
+          }
+          return {
+            role: m.role,
+            content: [
+              { type: 'text', text: text || 'Please analyze this image.' },
+              ...images.map((img) => ({ type: 'image_url', image_url: { url: img.dataUrl } })),
+            ],
+          };
+        }),
       ],
     }),
     signal: opts.signal,
@@ -503,7 +591,7 @@ async function streamAnthropic(opts: {
   modelId: string;
   apiKey: string;
   systemPrompt: string;
-  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  messages: ChatTurnInput[];
   signal?: AbortSignal;
   onToken: (token: string) => void;
 }): Promise<string> {
@@ -520,10 +608,23 @@ async function streamAnthropic(opts: {
       max_tokens: 4096,
       stream: true,
       system: opts.systemPrompt,
-      messages: opts.messages.slice(-30).map((m) => ({
-        role: m.role,
-        content: m.content.slice(0, 32000),
-      })),
+      messages: opts.messages.slice(-30).map((m) => {
+        const images = (m.attachments || []).filter((a) => a.kind === 'image' && a.dataUrl);
+        const text = buildTextWithFiles(m);
+        if (images.length === 0) return { role: m.role, content: text };
+        const blocks: Array<Record<string, unknown>> = [];
+        for (const img of images) {
+          const parsed = parseDataUrl(img.dataUrl!);
+          if (parsed) {
+            blocks.push({
+              type: 'image',
+              source: { type: 'base64', media_type: parsed.mimeType, data: parsed.base64 },
+            });
+          }
+        }
+        blocks.push({ type: 'text', text: text || 'Please analyze this image.' });
+        return { role: m.role, content: blocks };
+      }),
     }),
     signal: opts.signal,
   });
@@ -576,12 +677,24 @@ async function streamAnthropic(opts: {
  * 2. Otherwise routes securely through the Cloudflare Worker proxy (`VITE_PROXY_BASE_URL`) where
  *    ALL Admin API keys live in encrypted Worker Secrets — NEVER exposed to any user's browser!
  */
-export async function streamChatCompletion(params: StreamChatParams): Promise<string> {
+export async function streamChatCompletion(params: StreamChatParams): Promise<StreamChatResult> {
   const systemPrompt = buildSystemPrompt({
     project: params.project,
     memories: params.memories,
     includeMemories: params.profile.memoryEnabled,
   });
+
+  const buildFallbackUsage = (text: string, usedPersonalKey: boolean): TokenUsage => {
+    const inputTokens = estimateInputTokens(systemPrompt, params.messages);
+    const outputTokens = estimateTokenCount(text);
+    return {
+      inputTokens,
+      outputTokens,
+      totalTokens: inputTokens + outputTokens,
+      estimated: true,
+      usedPersonalKey,
+    };
+  };
 
   // 1. Check if we should use the user's OWN personal key (BYOK)
   const personalCandidates = resolveCandidates({
@@ -649,7 +762,7 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<st
                 },
               });
 
-      return text;
+      return { text, usage: buildFallbackUsage(text, true) };
     } catch (err) {
       if (params.signal?.aborted) throw err;
       lastError = err instanceof Error ? err.message : 'Personal provider error';
@@ -670,7 +783,7 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<st
     );
   }
 
-  const text = await streamViaSecureProxy({
+  const proxyRes = await streamViaSecureProxy({
     provider: params.model.provider,
     modelId: params.model.modelId,
     systemPrompt,
@@ -681,7 +794,10 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<st
   });
 
   await recordSharedDailyUsage(params.profile);
-  return text;
+  return {
+    text: proxyRes.text,
+    usage: proxyRes.usage || buildFallbackUsage(proxyRes.text, false),
+  };
 }
 
 /**

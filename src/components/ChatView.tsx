@@ -14,11 +14,22 @@ import {
   Moon,
   AlertCircle,
   Languages,
+  Paperclip,
+  X,
+  UploadCloud,
+  Loader2,
 } from 'lucide-react';
-import type { ChatMessage, ModelOption, ProjectItem, UserProfile } from '../types';
+import type {
+  ChatAttachment,
+  ChatMessage,
+  ModelOption,
+  ProjectItem,
+  UserProfile,
+} from '../types';
 import { ModelSelector } from './ModelSelector';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { useI18n } from '../i18n';
+import { parseChatAttachment } from '../lib/fileParser';
 
 interface ChatViewProps {
   profile: UserProfile;
@@ -37,7 +48,7 @@ interface ChatViewProps {
   onOpenMobileSidebar: () => void;
   onOpenSettings: () => void;
   onEditProject: (project: ProjectItem) => void;
-  onSendMessage: (content: string) => void;
+  onSendMessage: (content: string, attachments?: ChatAttachment[]) => void;
   onStopStreaming: () => void;
   onRegenerate: () => void;
 }
@@ -65,9 +76,95 @@ export const ChatView: React.FC<ChatViewProps> = ({
 }) => {
   const { lang, toggleLang, t } = useI18n();
   const [input, setInput] = useState('');
+  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
+  const [attaching, setAttaching] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const dragCounterRef = useRef(0);
+
+  const handleFilesSelected = async (files: FileList | File[]) => {
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    setAttachError(null);
+
+    const remainingSlots = Math.max(0, 5 - pendingAttachments.length);
+    if (remainingSlots === 0) {
+      setAttachError(lang === 'fa' ? 'حداکثر ۵ فایل در هر پیام مجاز است.' : 'Maximum 5 attachments per message.');
+      return;
+    }
+
+    setAttaching(true);
+    try {
+      const parsed: ChatAttachment[] = [];
+      for (const file of list.slice(0, remainingSlots)) {
+        try {
+          const att = await parseChatAttachment(file);
+          parsed.push(att);
+        } catch (err) {
+          setAttachError(
+            err instanceof Error ? `${file.name}: ${err.message}` : `Failed to read ${file.name}`
+          );
+        }
+      }
+      if (parsed.length > 0) {
+        setPendingAttachments((prev) => [...prev, ...parsed].slice(0, 5));
+      }
+    } finally {
+      setAttaching(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleDragEnter = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current += 1;
+    if (e.dataTransfer?.types?.includes('Files')) {
+      setIsDragging(true);
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current -= 1;
+    if (dragCounterRef.current <= 0) {
+      dragCounterRef.current = 0;
+      setIsDragging(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = 0;
+    setIsDragging(false);
+    if (e.dataTransfer?.files?.length) {
+      handleFilesSelected(e.dataTransfer.files);
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const pastedFiles = items
+      .filter((item) => item.kind === 'file')
+      .map((item) => item.getAsFile())
+      .filter((f): f is File => Boolean(f));
+    if (pastedFiles.length > 0) {
+      e.preventDefault();
+      handleFilesSelected(pastedFiles);
+    }
+  };
 
   const starterPrompts = [
     { title: t('starter1Title'), prompt: t('starter1Prompt') },
@@ -90,9 +187,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const handleSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed || isStreaming) return;
+    if ((!trimmed && pendingAttachments.length === 0) || isStreaming || attaching) return;
+    const toSend = pendingAttachments;
     setInput('');
-    onSendMessage(trimmed);
+    setPendingAttachments([]);
+    setAttachError(null);
+    onSendMessage(trimmed, toSend);
   };
 
   const handleCopyMessage = async (id: string, text: string) => {
@@ -104,7 +204,45 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const firstName = profile.displayName.split(' ')[0] || 'there';
 
   return (
-    <div className="flex-1 flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
+    <div
+      className="relative flex-1 flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {/* Full-pane Drag & Drop Overlay */}
+      {isDragging && (
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-[var(--bg-canvas)]/85 backdrop-blur-xs p-6 pointer-events-none">
+          <div className="flex flex-col items-center justify-center gap-3 px-10 py-8 rounded-3xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-surface)] shadow-xl text-center">
+            <div className="w-14 h-14 rounded-2xl bg-[var(--accent)]/12 text-[var(--accent)] flex items-center justify-center">
+              <UploadCloud className="w-7 h-7" />
+            </div>
+            <div className="text-base font-semibold text-[var(--text-primary)]">
+              {lang === 'fa' ? 'عکس یا فایل را اینجا رها کنید' : 'Drop images or files to attach'}
+            </div>
+            <p className="text-xs text-[var(--text-secondary)]">
+              {lang === 'fa'
+                ? 'پشتیبانی از عکس (PNG/JPG/WEBP)، PDF و فایل‌های متنی و کد'
+                : 'Supports images (PNG, JPG, WEBP), PDFs, text, CSV, JSON & code files'}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Image Lightbox Preview */}
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs cursor-pointer"
+          onClick={() => setLightboxImage(null)}
+        >
+          <img
+            src={lightboxImage}
+            alt="Preview"
+            className="max-w-full max-h-[90vh] rounded-2xl shadow-2xl object-contain"
+          />
+        </div>
+      )}
       {/* Top Bar */}
       <header className="h-14 shrink-0 px-3 sm:px-5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 backdrop-blur flex items-center justify-between gap-2 z-10">
         <div className="flex items-center gap-2 min-w-0">
@@ -259,11 +397,44 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       )}
 
                       {isUser ? (
-                        <div
-                          dir="auto"
-                          className="text-[0.95rem] leading-relaxed whitespace-pre-wrap break-words"
-                        >
-                          {msg.content}
+                        <div className="space-y-2">
+                          {msg.attachments && msg.attachments.length > 0 && (
+                            <div className="flex flex-wrap gap-2">
+                              {msg.attachments.map((att) =>
+                                att.kind === 'image' && att.dataUrl ? (
+                                  <button
+                                    key={att.id}
+                                    type="button"
+                                    onClick={() => setLightboxImage(att.dataUrl!)}
+                                    className="block rounded-xl overflow-hidden border border-[var(--border-subtle)] hover:opacity-90 transition-opacity cursor-pointer"
+                                    title={att.name}
+                                  >
+                                    <img
+                                      src={att.dataUrl}
+                                      alt={att.name}
+                                      className="max-h-44 max-w-[220px] object-cover"
+                                    />
+                                  </button>
+                                ) : (
+                                  <div
+                                    key={att.id}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+                                  >
+                                    <FileText className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                                    <span className="truncate max-w-[180px]">{att.name}</span>
+                                  </div>
+                                )
+                              )}
+                            </div>
+                          )}
+                          {msg.content && (
+                            <div
+                              dir="auto"
+                              className="text-[0.95rem] leading-relaxed whitespace-pre-wrap break-words"
+                            >
+                              {msg.content}
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <MarkdownRenderer content={msg.content} />
@@ -298,6 +469,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               <RotateCcw className="w-3.5 h-3.5" />
                               <span>{t('regenerate')}</span>
                             </button>
+                          )}
+
+                          {msg.usage && msg.usage.totalTokens > 0 && (
+                            <span
+                              className="ms-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--bg-elevated)]/80 text-[10px] font-mono-code text-[var(--text-secondary)]"
+                              title={`Input: ${msg.usage.inputTokens} · Output: ${msg.usage.outputTokens}${msg.usage.estimated ? ' (estimated)' : ''}`}
+                            >
+                              <span>
+                                {msg.usage.estimated ? '~' : ''}
+                                {msg.usage.totalTokens.toLocaleString()} tok
+                              </span>
+                              <span className="hidden sm:inline opacity-75">
+                                ({msg.usage.inputTokens}↑ {msg.usage.outputTokens}↓)
+                              </span>
+                              {msg.usage.usedPersonalKey && (
+                                <span className="text-emerald-600 dark:text-emerald-400 font-sans font-semibold">
+                                  · Key
+                                </span>
+                              )}
+                            </span>
                           )}
                         </div>
                       )}
@@ -345,12 +536,77 @@ export const ChatView: React.FC<ChatViewProps> = ({
           onSubmit={handleSubmit}
           className="max-w-3xl mx-auto rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-sm focus-within:border-[var(--accent)]/70 focus-within:ring-2 focus-within:ring-[var(--accent)]/15 transition-all p-2"
         >
+          {/* Attachment Previews */}
+          {(pendingAttachments.length > 0 || attaching || attachError) && (
+            <div className="px-2 pt-1 pb-2 space-y-1.5 border-b border-[var(--border-subtle)]/70 mb-1">
+              {attachError && (
+                <div className="text-[11px] text-red-600 dark:text-red-400">{attachError}</div>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {pendingAttachments.map((att) => (
+                  <div
+                    key={att.id}
+                    className="relative group inline-flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 pr-7"
+                  >
+                    {att.kind === 'image' && att.dataUrl ? (
+                      <img
+                        src={att.dataUrl}
+                        alt={att.name}
+                        className="w-10 h-10 rounded-lg object-cover shrink-0"
+                      />
+                    ) : (
+                      <div className="w-8 h-8 rounded-lg bg-[var(--accent)]/12 text-[var(--accent)] flex items-center justify-center shrink-0">
+                        <FileText className="w-4 h-4" />
+                      </div>
+                    )}
+                    <div className="min-w-0 max-w-[140px]">
+                      <div className="text-xs font-medium text-[var(--text-primary)] truncate">
+                        {att.name}
+                      </div>
+                      <div className="text-[10px] text-[var(--text-secondary)]">
+                        {att.kind === 'image' ? 'Image' : `${Math.max(1, Math.round(att.size / 1024))} KB`}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))
+                      }
+                      className="absolute top-1 right-1 p-0.5 rounded-full bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-red-500 border border-[var(--border-subtle)] cursor-pointer"
+                      title="Remove"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+                {attaching && (
+                  <span className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] px-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent)]" />
+                    {lang === 'fa' ? 'در حال پردازش فایل…' : 'Reading file…'}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept="image/*,.pdf,.txt,.md,.csv,.json,.js,.ts,.tsx,.jsx,.py,.html,.css,.xml,.yaml,.yml"
+            onChange={(e) => {
+              if (e.target.files) handleFilesSelected(e.target.files);
+            }}
+            className="hidden"
+          />
+
           <textarea
             ref={textareaRef}
             dir="auto"
             rows={1}
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onPaste={handlePaste}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
@@ -365,10 +621,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
             className="w-full px-3 py-2 bg-transparent text-sm sm:text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]/70 focus:outline-none resize-none max-h-44"
           />
 
-          <div className="flex items-center justify-between px-2 pt-1">
-            <span className="text-[11px] text-[var(--text-secondary)]">
-              {t('appName')}
-            </span>
+          <div className="flex items-center justify-between px-1.5 pt-1">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={isStreaming || attaching}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors disabled:opacity-40 cursor-pointer"
+                title={lang === 'fa' ? 'افزودن عکس یا فایل (یا کشیدن و رها کردن)' : 'Attach image or file (or drag & drop / paste)'}
+              >
+                <Paperclip className="w-4 h-4" />
+                <span className="hidden sm:inline">
+                  {lang === 'fa' ? 'عکس / فایل' : 'Attach'}
+                </span>
+              </button>
+            </div>
 
             {isStreaming ? (
               <button
@@ -382,7 +649,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             ) : (
               <button
                 type="submit"
-                disabled={!input.trim()}
+                disabled={(!input.trim() && pendingAttachments.length === 0) || attaching}
                 className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white transition-colors disabled:opacity-40 cursor-pointer"
                 aria-label="Send message"
               >

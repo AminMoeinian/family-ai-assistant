@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { Loader2 } from 'lucide-react';
 import type {
+  ChatAttachment,
   ChatMessage,
   ChatThread,
   ModelOption,
   ProjectItem,
   SharedProvidersConfig,
+  UsageLogEntry,
   UserAiSettings,
   UserMemory,
   UserProfile,
@@ -19,6 +21,7 @@ import {
   EMPTY_SHARED_PROVIDERS,
   EMPTY_USER_AI_SETTINGS,
   ensureUserProfileExists,
+  recordUsageLog,
   saveProject,
   signOutUser,
   subscribeAllUsers,
@@ -31,6 +34,7 @@ import {
   subscribeSharedProviders,
   subscribeUserAiSettings,
   subscribeUserProfile,
+  subscribeUserUsageLogs,
   updateChatThread,
 } from './lib/firebase';
 import { streamChatCompletion, triggerMemoryExtraction } from './lib/api';
@@ -42,12 +46,38 @@ import { ChatView } from './components/ChatView';
 import { ProjectModal } from './components/ProjectModal';
 import { SettingsModal } from './components/SettingsModal';
 import { AdminPanel } from './components/AdminPanel';
+import { UsageReportView } from './components/UsageReportView';
 
-function isAdminRoute(): boolean {
-  return (
-    window.location.hash === '#/admin' ||
-    window.location.pathname.endsWith('/admin')
-  );
+interface ParsedRoute {
+  view: 'chat' | 'admin' | 'usage';
+  chatId: string | null;
+  projectId: string | null;
+}
+
+function parseHashRoute(): ParsedRoute {
+  const hash = (window.location.hash || '').replace(/^#/, '');
+  if (hash === '/admin' || window.location.pathname.endsWith('/admin')) {
+    return { view: 'admin', chatId: null, projectId: null };
+  }
+  if (hash === '/usage') {
+    return { view: 'usage', chatId: null, projectId: null };
+  }
+  if (hash.startsWith('/chat/')) {
+    const id = decodeURIComponent(hash.slice('/chat/'.length).split('?')[0] || '');
+    return { view: 'chat', chatId: id || null, projectId: null };
+  }
+  if (hash.startsWith('/project/')) {
+    const id = decodeURIComponent(hash.slice('/project/'.length).split('?')[0] || '');
+    return { view: 'chat', chatId: null, projectId: id || null };
+  }
+  return { view: 'chat', chatId: null, projectId: null };
+}
+
+function pushHashRoute(hashPath: string): void {
+  const normalized = hashPath.startsWith('#') ? hashPath : `#${hashPath}`;
+  if (window.location.hash !== normalized) {
+    window.location.hash = normalized;
+  }
 }
 
 export const App: React.FC = () => {
@@ -60,15 +90,17 @@ export const App: React.FC = () => {
   const [selectedModelId, setSelectedModelId] = useState<string>(DEFAULT_MODELS[0].id);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [chats, setChats] = useState<ChatThread[]>([]);
+  const initialRoute = useMemo(() => parseHashRoute(), []);
   const [memories, setMemories] = useState<UserMemory[]>([]);
+  const [usageLogs, setUsageLogs] = useState<UsageLogEntry[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [sharedProviders, setSharedProviders] =
     useState<SharedProvidersConfig>(EMPTY_SHARED_PROVIDERS);
   const [userAiSettings, setUserAiSettings] =
     useState<UserAiSettings>(EMPTY_USER_AI_SETTINGS);
 
-  const [activeChatId, setActiveChatId] = useState<string | null>(null);
-  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [activeChatId, setActiveChatId] = useState<string | null>(initialRoute.chatId);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(initialRoute.projectId);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
 
   const [isStreaming, setIsStreaming] = useState(false);
@@ -77,9 +109,7 @@ export const App: React.FC = () => {
   const [memoryToast, setMemoryToast] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const [view, setView] = useState<'chat' | 'admin'>(() =>
-    isAdminRoute() ? 'admin' : 'chat'
-  );
+  const [view, setView] = useState<'chat' | 'admin' | 'usage'>(initialRoute.view);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [projectModalState, setProjectModalState] = useState<{
@@ -99,9 +129,19 @@ export const App: React.FC = () => {
     localStorage.setItem('hearth-theme', darkMode ? 'dark' : 'light');
   }, [darkMode]);
 
-  // Listen for hash route changes (#/admin)
+  // Listen for browser Back/Forward hash route changes (#/, #/chat/:id, #/project/:id, #/usage, #/admin)
   useEffect(() => {
-    const onHash = () => setView(isAdminRoute() ? 'admin' : 'chat');
+    const onHash = () => {
+      const next = parseHashRoute();
+      setView(next.view);
+      if (next.view === 'chat') {
+        setActiveChatId(next.chatId);
+        if (next.projectId !== null || next.chatId === null) {
+          setActiveProjectId(next.projectId);
+        }
+        setChatError(null);
+      }
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
@@ -143,6 +183,7 @@ export const App: React.FC = () => {
     const unsubProjects = subscribeProjects(authUser.uid, setProjects);
     const unsubChats = subscribeChats(authUser.uid, setChats);
     const unsubMemories = subscribeMemories(authUser.uid, setMemories);
+    const unsubUsage = subscribeUserUsageLogs(authUser.uid, setUsageLogs);
 
     return () => {
       unsubModels();
@@ -151,6 +192,7 @@ export const App: React.FC = () => {
       unsubProjects();
       unsubChats();
       unsubMemories();
+      unsubUsage();
     };
   }, [authUser, isApproved]);
 
@@ -200,15 +242,19 @@ export const App: React.FC = () => {
     [allUsers]
   );
 
-  const navigateTo = (target: 'chat' | 'admin') => {
+  const navigateTo = (target: 'chat' | 'admin' | 'usage') => {
     setView(target);
-    window.location.hash = target === 'admin' ? '#/admin' : '';
+    if (target === 'admin') pushHashRoute('/admin');
+    else if (target === 'usage') pushHashRoute('/usage');
+    else if (activeChatId) pushHashRoute(`/chat/${encodeURIComponent(activeChatId)}`);
+    else if (activeProjectId) pushHashRoute(`/project/${encodeURIComponent(activeProjectId)}`);
+    else pushHashRoute('/');
   };
 
   const runAssistantStream = async (
     chatId: string,
     projectId: string | null,
-    history: Array<{ role: 'user' | 'assistant'; content: string }>,
+    history: Array<{ role: 'user' | 'assistant'; content: string; attachments?: ChatAttachment[] }>,
     latestUserPrompt: string
   ) => {
     if (!authUser || !profile) return;
@@ -225,7 +271,7 @@ export const App: React.FC = () => {
     let accumulated = '';
     try {
       const targetProject = projectId ? projects.find((p) => p.id === projectId) || null : null;
-      accumulated = await streamChatCompletion({
+      const result = await streamChatCompletion({
         model: chosenModel,
         messages: history,
         profile,
@@ -235,17 +281,30 @@ export const App: React.FC = () => {
         userAiSettings,
         signal: controller.signal,
         onToken: (token) => {
+          accumulated += token;
           setStreamingText((prev) => prev + token);
         },
       });
+      accumulated = result.text;
 
       if (accumulated.trim()) {
         await addChatMessage(authUser.uid, chatId, {
           role: 'assistant',
           content: accumulated,
+          usage: result.usage,
           modelId: chosenModel.id,
           modelLabel: chosenModel.friendlyName,
           createdAt: Date.now(),
+        });
+
+        await recordUsageLog(authUser.uid, {
+          modelId: chosenModel.modelId,
+          modelLabel: chosenModel.friendlyName,
+          provider: chosenModel.provider,
+          inputTokens: result.usage.inputTokens,
+          outputTokens: result.usage.outputTokens,
+          totalTokens: result.usage.totalTokens,
+          usedPersonalKey: Boolean(result.usage.usedPersonalKey),
         });
 
         await updateChatThread(authUser.uid, chatId, {
@@ -292,41 +351,55 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSendMessage = async (content: string) => {
+  const handleSendMessage = async (content: string, attachments: ChatAttachment[] = []) => {
     if (!authUser || !profile || isStreaming) return;
     setChatError(null);
+
+    const displayText =
+      content.trim() ||
+      (attachments.length > 0
+        ? attachments.map((a) => `[${a.kind === 'image' ? 'Image' : 'File'}: ${a.name}]`).join(' ')
+        : '');
+    if (!displayText && attachments.length === 0) return;
 
     let chatId = activeChatId;
     const projectId = effectiveProjectId;
 
     if (!chatId) {
-      const title = content.length > 52 ? `${content.slice(0, 52).trim()}…` : content;
+      const title =
+        displayText.length > 52 ? `${displayText.slice(0, 52).trim()}…` : displayText;
       chatId = await createChatThread(authUser.uid, {
         title,
         modelId: selectedModelId,
         projectId,
       });
       setActiveChatId(chatId);
+      pushHashRoute(`/chat/${encodeURIComponent(chatId)}`);
     }
 
     const now = Date.now();
     await addChatMessage(authUser.uid, chatId, {
       role: 'user',
-      content,
+      content: content.trim(),
+      attachments: attachments.length > 0 ? attachments : undefined,
       createdAt: now,
     });
 
     await updateChatThread(authUser.uid, chatId, {
-      lastMessagePreview: content.slice(0, 140),
+      lastMessagePreview: displayText.slice(0, 140),
       messageCount: messages.length + 1,
     });
 
     const history = [
-      ...messages.map((m) => ({ role: m.role, content: m.content })),
-      { role: 'user' as const, content },
+      ...messages.map((m) => ({
+        role: m.role,
+        content: m.content,
+        attachments: m.attachments,
+      })),
+      { role: 'user' as const, content: content.trim(), attachments },
     ];
 
-    await runAssistantStream(chatId, projectId, history, content);
+    await runAssistantStream(chatId, projectId, history, displayText);
   };
 
   const handleRegenerate = async () => {
@@ -336,7 +409,7 @@ export const App: React.FC = () => {
     const actualIdx = messages.length - 1 - lastUserIdx;
     const historyUpToUser = messages
       .slice(0, actualIdx + 1)
-      .map((m) => ({ role: m.role, content: m.content }));
+      .map((m) => ({ role: m.role, content: m.content, attachments: m.attachments }));
     const lastUserText = messages[actualIdx].content;
 
     await runAssistantStream(activeChatId, effectiveProjectId, historyUpToUser, lastUserText);
@@ -390,7 +463,19 @@ export const App: React.FC = () => {
         users={allUsers}
         models={models}
         sharedProviders={sharedProviders}
-        onBackToChat={() => navigateTo('chat')}
+        onBackToChat={() => window.history.length > 1 ? window.history.back() : navigateTo('chat')}
+      />
+    );
+  }
+
+  // Token Usage Report View (`#/usage`)
+  if (view === 'usage') {
+    return (
+      <UsageReportView
+        profile={profile}
+        userLogs={usageLogs}
+        allUsers={allUsers}
+        onBack={() => window.history.length > 1 ? window.history.back() : navigateTo('chat')}
       />
     );
   }
@@ -401,6 +486,7 @@ export const App: React.FC = () => {
         profile={profile}
         chats={chats}
         projects={projects}
+        usageLogs={usageLogs}
         activeChatId={activeChatId}
         activeProjectId={activeProjectId}
         pendingCount={pendingUsersCount}
@@ -410,10 +496,12 @@ export const App: React.FC = () => {
           setActiveChatId(null);
           setActiveProjectId(projId);
           setChatError(null);
+          pushHashRoute(projId ? `/project/${encodeURIComponent(projId)}` : '/');
         }}
         onSelectChat={(chatId) => {
           setActiveChatId(chatId);
           setChatError(null);
+          pushHashRoute(`/chat/${encodeURIComponent(chatId)}`);
           const found = chats.find((c) => c.id === chatId);
           if (found) {
             setActiveProjectId(found.projectId);
@@ -424,13 +512,17 @@ export const App: React.FC = () => {
         }}
         onDeleteChat={async (chatId) => {
           await deleteChatThread(authUser.uid, chatId);
-          if (activeChatId === chatId) setActiveChatId(null);
+          if (activeChatId === chatId) {
+            setActiveChatId(null);
+            pushHashRoute('/');
+          }
         }}
         onRenameChat={async (chatId, newTitle) => {
           await updateChatThread(authUser.uid, chatId, { title: newTitle });
         }}
         onCreateProject={() => setProjectModalState({ open: true, editing: null })}
         onEditProject={(proj) => setProjectModalState({ open: true, editing: proj })}
+        onOpenUsage={() => navigateTo('usage')}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenAdmin={() => navigateTo('admin')}
         onSignOut={() => signOutUser()}

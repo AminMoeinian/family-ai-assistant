@@ -226,14 +226,51 @@ service cloud.firestore {
         data.updatedAt is int;
     }
 
+    function isValidUsageMap(usage) {
+      return usage is map &&
+        usage.keys().hasOnly(['inputTokens', 'outputTokens', 'totalTokens', 'estimated', 'usedPersonalKey']) &&
+        (!('inputTokens' in usage) || (usage.inputTokens is int && usage.inputTokens >= 0 && usage.inputTokens <= 10000000)) &&
+        (!('outputTokens' in usage) || (usage.outputTokens is int && usage.outputTokens >= 0 && usage.outputTokens <= 10000000)) &&
+        (!('totalTokens' in usage) || (usage.totalTokens is int && usage.totalTokens >= 0 && usage.totalTokens <= 10000000)) &&
+        (!('estimated' in usage) || usage.estimated is bool) &&
+        (!('usedPersonalKey' in usage) || usage.usedPersonalKey is bool);
+    }
+
     function isValidMessage(data) {
-      let allowed = ['role', 'content', 'modelId', 'modelLabel', 'createdAt'];
+      let allowed = ['role', 'content', 'attachments', 'usage', 'modelId', 'modelLabel', 'createdAt'];
       return hasOnlyAllowedFields(allowed) &&
         hasRequiredFields(['role', 'content', 'createdAt']) &&
         data.role in ['user', 'assistant'] &&
         data.content is string && data.content.size() <= 100000 &&
         (!('modelId' in data) || (data.modelId is string && data.modelId.size() <= 120)) &&
         (!('modelLabel' in data) || (data.modelLabel is string && data.modelLabel.size() <= 120)) &&
+        (!('attachments' in data) || (data.attachments is list && data.attachments.size() <= 5)) &&
+        (!('usage' in data) || isValidUsageMap(data.usage)) &&
+        data.createdAt is int;
+    }
+
+    function isValidUsageLog(data) {
+      let allowed = [
+        'modelId',
+        'modelLabel',
+        'provider',
+        'inputTokens',
+        'outputTokens',
+        'totalTokens',
+        'usedPersonalKey',
+        'date',
+        'createdAt'
+      ];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(['modelId', 'inputTokens', 'outputTokens', 'totalTokens', 'date', 'createdAt']) &&
+        data.modelId is string && data.modelId.size() >= 1 && data.modelId.size() <= 120 &&
+        (!('modelLabel' in data) || (data.modelLabel is string && data.modelLabel.size() <= 120)) &&
+        (!('provider' in data) || (data.provider is string && data.provider.size() <= 60)) &&
+        data.inputTokens is int && data.inputTokens >= 0 && data.inputTokens <= 10000000 &&
+        data.outputTokens is int && data.outputTokens >= 0 && data.outputTokens <= 10000000 &&
+        data.totalTokens is int && data.totalTokens >= 0 && data.totalTokens <= 10000000 &&
+        (!('usedPersonalKey' in data) || data.usedPersonalKey is bool) &&
+        data.date is string && data.date.size() == 10 && data.date.matches("^\\d{4}-\\d{2}-\\d{2}$") &&
         data.createdAt is int;
     }
 
@@ -326,6 +363,20 @@ service cloud.firestore {
           isValidPrivateAiSettings(request.resource.data);
         allow delete: if isOwner(userId) && isApproved() && docId == 'ai_settings';
       }
+
+      // Token Usage Logs — numeric token counts & model metadata only (never chat text).
+      // Owner can read/create their own logs; admins can read family-wide logs and delete.
+      match /usage_logs/{logId} {
+        allow read: if (isOwner(userId) && isApproved()) || isAdmin();
+        allow create: if isOwner(userId) && isApproved() && isValidUsageLog(request.resource.data);
+        allow update: if false;
+        allow delete: if isAdmin();
+      }
+    }
+
+    // Collection group rule allowing admins to query all family usage logs
+    match /{path=**}/usage_logs/{logId} {
+      allow read: if isAdmin();
     }
 
     // Default deny everything else
