@@ -100,6 +100,7 @@ export interface StreamChatResult {
   usage: TokenUsage;
   routedModelId?: string;
   routedProvider?: string;
+  webSearched?: boolean;
 }
 
 /**
@@ -152,10 +153,15 @@ async function streamViaSecureProxy(opts: {
   messages: ChatTurnInput[];
   thinkingEffort: ThinkingEffort;
   enableWebSearch?: boolean;
+  webSearchMode?: 'off' | 'auto' | 'on';
   supportsFailover?: boolean;
   signal?: AbortSignal;
   onToken: (token: string) => void;
-}): Promise<{ text: string; usage?: TokenUsage; routed?: { provider: string; modelId: string } }> {
+}): Promise<{
+  text: string;
+  usage?: TokenUsage;
+  routed?: { provider: string; modelId: string; webSearched?: boolean };
+}> {
   const proxyUrl = getProxyBaseUrl();
   if (!proxyUrl) {
     throw new Error(
@@ -179,6 +185,7 @@ async function streamViaSecureProxy(opts: {
       messages: opts.messages.slice(-30),
       thinkingEffort: opts.thinkingEffort,
       enableWebSearch: Boolean(opts.enableWebSearch),
+      webSearchMode: opts.webSearchMode,
       supportsFailover: opts.supportsFailover !== false,
     }),
     signal: opts.signal,
@@ -194,7 +201,7 @@ async function streamViaSecureProxy(opts: {
   let buffer = '';
   let fullText = '';
   let capturedUsage: TokenUsage | undefined;
-  let routed: { provider: string; modelId: string } | undefined;
+  let routed: { provider: string; modelId: string; webSearched?: boolean } | undefined;
 
   try {
     while (true) {
@@ -213,7 +220,7 @@ async function streamViaSecureProxy(opts: {
           const evt = JSON.parse(jsonStr) as {
             token?: string;
             error?: string;
-            routed?: { provider: string; modelId: string };
+            routed?: { provider: string; modelId: string; webSearched?: boolean };
             usage?: { inputTokens: number; outputTokens: number; totalTokens: number };
           };
           if (evt.error) throw new Error(evt.error);
@@ -318,6 +325,7 @@ export interface StreamChatParams {
   messages: ChatTurnInput[];
   thinkingEffort?: ThinkingEffort;
   enableWebSearch?: boolean;
+  webSearchMode?: 'off' | 'auto' | 'on';
   profile: UserProfile;
   project?: ProjectItem | null;
   memories?: UserMemory[];
@@ -916,7 +924,8 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<St
     systemPrompt,
     messages: compactedMessages,
     thinkingEffort: effort,
-    enableWebSearch: Boolean(params.enableWebSearch),
+    enableWebSearch: Boolean(params.enableWebSearch || params.webSearchMode === 'on'),
+    webSearchMode: params.webSearchMode || (params.enableWebSearch ? 'on' : 'auto'),
     supportsFailover: params.model.supportsFailover,
     signal: params.signal,
     onToken: params.onToken,
@@ -928,6 +937,7 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<St
     usage: proxyRes.usage || buildFallbackUsage(proxyRes.text, false),
     routedModelId: proxyRes.routed?.modelId,
     routedProvider: proxyRes.routed?.provider,
+    webSearched: Boolean(proxyRes.routed?.webSearched),
   };
 }
 

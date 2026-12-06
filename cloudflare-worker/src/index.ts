@@ -410,18 +410,19 @@ async function performLiveWebSearch(rawQuery: string, env: Env): Promise<{
   const query = cleanSearchQuery(rawQuery);
   if (!query) return { query: '', results: [], engine: 'none' };
 
-  // 0. Optional Serper.dev Google Search API (2,500 free Google searches, zero credit card!)
-  if (env.SERPER_API_KEY?.trim()) {
+  // 0. Optional Serper.dev Google Search API (2,500 free Google searches, supports multi-key pool!)
+  for (const serperKey of collectPoolKeysByEnvPrefix(env, 'SERPER_API_KEY')) {
     try {
+      const isFa = /[\u0600-\u06FF]/.test(query);
       const res = await fetchWithTimeout(
         'https://google.serper.dev/search',
         {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'X-API-KEY': env.SERPER_API_KEY.trim(),
+            'X-API-KEY': serperKey,
           },
-          body: JSON.stringify({ q: query, num: 7 }),
+          body: JSON.stringify({ q: query, num: 7, ...(isFa ? { hl: 'fa' } : {}) }),
         },
         3500
       );
@@ -437,12 +438,12 @@ async function performLiveWebSearch(rawQuery: string, env: Env): Promise<{
         if (mapped.length > 0) return { query, results: mapped, engine: 'serper-google' };
       }
     } catch {
-      // fall through
+      // try next key or fall through
     }
   }
 
-  // 1. Optional Tavily API key (1,000 free AI searches/month, zero credit card!)
-  if (env.TAVILY_API_KEY?.trim()) {
+  // 1. Optional Tavily API key (1,000 free AI searches/month, supports multi-key pool!)
+  for (const tavilyKey of collectPoolKeysByEnvPrefix(env, 'TAVILY_API_KEY')) {
     try {
       const res = await fetchWithTimeout(
         'https://api.tavily.com/search',
@@ -450,7 +451,7 @@ async function performLiveWebSearch(rawQuery: string, env: Env): Promise<{
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            api_key: env.TAVILY_API_KEY.trim(),
+            api_key: tavilyKey,
             query,
             max_results: 6,
           }),
@@ -469,19 +470,19 @@ async function performLiveWebSearch(rawQuery: string, env: Env): Promise<{
         if (mapped.length > 0) return { query, results: mapped, engine: 'tavily' };
       }
     } catch {
-      // fall through
+      // try next key or fall through
     }
   }
 
-  // 2. Optional Brave Search API key
-  if (env.BRAVE_SEARCH_API_KEY?.trim()) {
+  // 2. Optional Brave Search API key (supports multi-key pool!)
+  for (const braveKey of collectPoolKeysByEnvPrefix(env, 'BRAVE_SEARCH_API_KEY')) {
     try {
       const res = await fetchWithTimeout(
         `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=6`,
         {
           headers: {
             Accept: 'application/json',
-            'X-Subscription-Token': env.BRAVE_SEARCH_API_KEY.trim(),
+            'X-Subscription-Token': braveKey,
           },
         },
         3500
@@ -498,7 +499,7 @@ async function performLiveWebSearch(rawQuery: string, env: Env): Promise<{
         if (mapped.length > 0) return { query, results: mapped, engine: 'brave' };
       }
     } catch {
-      // fall through
+      // try next key or fall through
     }
   }
 
@@ -578,9 +579,73 @@ const FREE_FAILOVER_CHAIN: Array<{ provider: ProviderId; modelId: string }> = [
   { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
   { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
   { provider: 'groq', modelId: 'openai/gpt-oss-120b' },
-  { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
+  { provider: 'groq', modelId: 'openai/gpt-oss-20b' },
   { provider: 'openrouter', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
+  { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
+  { provider: 'openrouter', modelId: 'nvidia/nemotron-3.5-super-vl:free' },
+  { provider: 'openrouter', modelId: 'baidu/ernie-5.5-flash-preview:free' },
+  { provider: 'openrouter', modelId: 'google/gemma-4-26b-a4b-it:free' },
+  { provider: 'openrouter', modelId: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free' },
 ];
+
+/**
+ * Smart Automatic Web Search Classifier (zero latency, Persian + English):
+ * Decides whether a user prompt genuinely needs live web info (news, prices, people,
+ * places, current events, dates, explicit lookups) so Web Search activates automatically!
+ */
+function shouldAutoWebSearch(messages: ChatTurn[], env: Env): boolean {
+  const hasRealSearchApi =
+    collectPoolKeysByEnvPrefix(env, 'SERPER_API_KEY').length > 0 ||
+    collectPoolKeysByEnvPrefix(env, 'TAVILY_API_KEY').length > 0 ||
+    collectPoolKeysByEnvPrefix(env, 'BRAVE_SEARCH_API_KEY').length > 0;
+  if (!hasRealSearchApi) return false;
+
+  const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+  if (!lastUser) return false;
+  const text = (lastUser.content || '').trim();
+  if (!text || text.length < 4) return false;
+
+  const lower = text.toLowerCase();
+
+  // Explicit search request always triggers
+  if (
+    /(سرچ کن|جستجو کن|توی اینترنت|در اینترنت|از گوگل|گوگل کن|آنلاین چک کن|\bgoogle\b|\bsearch\b|\blook up\b|\bfind online\b|\bcheck online\b)/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+
+  // Skip auto-search for pasted long code/documents/translations unless explicitly requested above
+  if (
+    text.includes('```') ||
+    text.length > 420 ||
+    (lastUser.attachments && lastUser.attachments.length > 0) ||
+    /^(translate|ترجمه کن|خلاصه کن|summarize|rewrite|بازنویسی|fix this|debug|write a poem|شعر بگو|داستان بنویس)/i.test(
+      lower
+    )
+  ) {
+    return false;
+  }
+
+  // Current events, prices, weather, sports, recent years (2025/2026 / ۱۴۰۴/۱۴۰۵)
+  const needsLiveFacts =
+    /(امروز|الان|دیروز|جدیدترین|آخرین خبر|اخبار|قیمت|نرخ|دلار|یورو|طلا|سکه|بیت ?کوین|بیت‌کوین|تتر|بورس|آب ?و ?هوا|هواشناسی|نتیجه بازی|جدول لیگ|ساعت الان|۲۰۲۵|۲۰۲۶|۱۴۰۴|۱۴۰۵)/.test(
+      lower
+    ) ||
+    /\b(today|right now|latest|breaking|current|news|price|cost|weather|forecast|score|standings|who won|release date|launched|2025|2026|stock price|bitcoin|btc|eth|usd|exchange rate|near me|open hours)\b/.test(
+      lower
+    );
+  if (needsLiveFacts) return true;
+
+  // People / entities / places lookup ("کیه", "کیست", "who is", "where is", websites)
+  const isEntityLookup =
+    /(کیه|کیست|چه کسی|کجاست|آدرس|شماره تلفن|سایت رسمی|وبسایت|بیوگرافی|معرفی کن)/.test(lower) ||
+    /\b(who is|who was|where is|official site|official website|linkedin|github profile|biography of|ceo of|founder of)\b/.test(
+      lower
+    );
+  return isEntityLookup;
+}
 
 /**
  * Smart Auto-Router: picks the optimal ordered candidate list based on prompt intent,
@@ -611,19 +676,22 @@ function pickAutoCandidates(
 
   let ranked: Array<{ provider: ProviderId; modelId: string }>;
 
-  if (enableWebSearch) {
-    // Only Gemini supports built-in Google Search grounding
+  if (hasImage) {
     ranked = [
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
-      { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
-    ];
-  } else if (hasImage) {
-    ranked = [
-      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+      { provider: 'openrouter', modelId: 'nvidia/nemotron-3.5-super-vl:free' },
       { provider: 'openai', modelId: 'gpt-4o' },
       { provider: 'anthropic', modelId: 'claude-sonnet-4-5' },
+    ];
+  } else if (enableWebSearch) {
+    // Live web search results are injected by the Worker so ALL top models can synthesize accurately!
+    ranked = [
+      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+      { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
+      { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
+      { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
     ];
   } else if (effort === 'high' || isCodingOrMath || hasFile || text.length > 400) {
     ranked = [
@@ -631,6 +699,7 @@ function pickAutoCandidates(
       { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
       { provider: 'groq', modelId: 'openai/gpt-oss-120b' },
       { provider: 'openrouter', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
+      { provider: 'openrouter', modelId: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free' },
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
     ];
   } else if (isWritingOrTranslate) {
@@ -638,30 +707,36 @@ function pickAutoCandidates(
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
       { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
+      { provider: 'openrouter', modelId: 'google/gemma-4-26b-a4b-it:free' },
       { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
     ];
   } else if (effort === 'low' || text.length < 90) {
-    // Rotate quick tasks between Gemini Flash-Lite and Groq Qwen 3.8 to double effective free throughput!
-    const useGroqFirst = Date.now() % 2 === 0;
-    ranked = useGroqFirst
-      ? [
-          { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
-          { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
-          { provider: 'gemini', modelId: 'gemini-3.8-flash' },
-          { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-        ]
-      : [
-          { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
-          { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
-          { provider: 'gemini', modelId: 'gemini-3.8-flash' },
-          { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
-        ];
-  } else {
+    // Rotate quick tasks across 4 high-quota free models to 4x effective daily throughput!
+    const slot = Date.now() % 4;
+    const fastPool: Array<{ provider: ProviderId; modelId: string }> = [
+      { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
+      { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
+      { provider: 'groq', modelId: 'openai/gpt-oss-20b' },
+      { provider: 'openrouter', modelId: 'baidu/ernie-5.5-flash-preview:free' },
+    ];
     ranked = [
+      ...fastPool.slice(slot),
+      ...fastPool.slice(0, slot),
+      { provider: 'gemini', modelId: 'gemini-3.8-flash' },
+      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+    ];
+  } else {
+    const slot = Date.now() % 3;
+    const midPool: Array<{ provider: ProviderId; modelId: string }> = [
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
       { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
-      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
       { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
+    ];
+    ranked = [
+      ...midPool.slice(slot),
+      ...midPool.slice(0, slot),
+      { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
+      { provider: 'groq', modelId: 'openai/gpt-oss-120b' },
     ];
   }
 
@@ -1179,7 +1254,7 @@ async function openUpstreamStream(opts: {
 function normalizeSseStream(
   upstream: Response,
   provider: ProviderId,
-  routedMeta?: { provider: ProviderId; modelId: string }
+  routedMeta?: { provider: ProviderId; modelId: string; webSearched?: boolean }
 ): ReadableStream {
   const reader = upstream.body!.getReader();
   const decoder = new TextDecoder('utf-8');
@@ -1408,6 +1483,7 @@ export default {
       messages?: ChatTurn[];
       thinkingEffort?: ThinkingEffort;
       enableWebSearch?: boolean;
+      webSearchMode?: 'off' | 'auto' | 'on';
       supportsFailover?: boolean;
     } | null;
 
@@ -1420,10 +1496,23 @@ export default {
         ? body.thinkingEffort
         : 'medium';
 
+    // Smart Auto Web Search: runs automatically when needed in 'auto' mode, or always in 'on' mode!
+    const effectiveSearchMode: 'off' | 'auto' | 'on' =
+      body.webSearchMode === 'off' || body.webSearchMode === 'auto' || body.webSearchMode === 'on'
+        ? body.webSearchMode
+        : body.enableWebSearch
+          ? 'on'
+          : 'auto';
+
+    const shouldRunWebSearch =
+      effectiveSearchMode === 'on' ||
+      (effectiveSearchMode === 'auto' && shouldAutoWebSearch(body.messages, env));
+
     // Real Live Web Search Grounding (works 100% free across ALL models — Gemini, Groq, OpenRouter, etc.!)
     let effectiveSystemPrompt = (body.systemPrompt || '').slice(0, 40000);
     let useNativeGeminiGoogleSearch = false;
-    if (body.enableWebSearch) {
+    let didWebSearch = false;
+    if (shouldRunWebSearch) {
       const lastUser = [...body.messages].reverse().find((m) => m.role === 'user');
       const rawQuery = (lastUser?.content || '').trim();
       const searchOut = rawQuery
@@ -1432,6 +1521,7 @@ export default {
 
       const todayIso = new Date().toISOString().slice(0, 10);
       if (searchOut.results.length > 0) {
+        didWebSearch = true;
         const formattedResults = searchOut.results
           .map(
             (r, i) =>
@@ -1454,7 +1544,7 @@ export default {
 
     const isAuto = body.provider === 'auto' || body.modelId === 'auto';
     const candidates: Array<{ provider: ProviderId; modelId: string }> = isAuto
-      ? pickAutoCandidates(body.messages, effort, Boolean(body.enableWebSearch), env)
+      ? pickAutoCandidates(body.messages, effort, didWebSearch, env)
       : [{ provider: body.provider, modelId: body.modelId }];
 
     // If requesting Gemini 4 Neon via proxy, also allow automatic OpenRouter google/gemini-4-neon fallback if funded
@@ -1518,7 +1608,11 @@ export default {
 
         if (upstream.ok && upstream.body) {
           return new Response(
-            normalizeSseStream(upstream, c.provider, { provider: c.provider, modelId: c.modelId }),
+            normalizeSseStream(upstream, c.provider, {
+              provider: c.provider,
+              modelId: c.modelId,
+              webSearched: didWebSearch,
+            }),
             {
               status: 200,
               headers: {

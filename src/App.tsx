@@ -103,7 +103,7 @@ export const App: React.FC = () => {
     const saved = localStorage.getItem('hearth-thinking');
     return saved === 'low' || saved === 'high' ? saved : 'medium';
   });
-  const [enableWebSearch, setEnableWebSearch] = useState<boolean>(false);
+  const [webSearchMode, setWebSearchMode] = useState<'auto' | 'on' | 'off'>('auto');
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [chats, setChats] = useState<ChatThread[]>([]);
   const initialRoute = useMemo(() => parseHashRoute(), []);
@@ -311,7 +311,8 @@ export const App: React.FC = () => {
         model: chosenModel,
         messages: history,
         thinkingEffort,
-        enableWebSearch,
+        enableWebSearch: webSearchMode === 'on',
+        webSearchMode,
         profile,
         project: targetProject,
         memories,
@@ -332,7 +333,10 @@ export const App: React.FC = () => {
             : result.routedModelId && result.routedModelId !== chosenModel.modelId
               ? `${chosenModel.friendlyName} → ${result.routedModelId}`
               : chosenModel.friendlyName;
-        const displayModelLabel = enableWebSearch ? `${baseModelLabel} · Web` : baseModelLabel;
+        const displayModelLabel =
+          result.webSearched || webSearchMode === 'on'
+            ? `${baseModelLabel} · Web`
+            : baseModelLabel;
 
         await addChatMessage(authUser.uid, chatId, {
           role: 'assistant',
@@ -710,8 +714,10 @@ export const App: React.FC = () => {
             setThinkingEffort(eff);
             localStorage.setItem('hearth-thinking', eff);
           }}
-          enableWebSearch={enableWebSearch}
-          onToggleWebSearch={() => setEnableWebSearch((w) => !w)}
+          webSearchMode={webSearchMode}
+          onCycleWebSearchMode={() =>
+            setWebSearchMode((m) => (m === 'auto' ? 'on' : m === 'on' ? 'off' : 'auto'))
+          }
           onOpenCowork={() => navigateTo('cowork')}
           activeProject={activeProject}
           messages={messages}

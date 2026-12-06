@@ -51,8 +51,8 @@ interface ChatViewProps {
   onSelectModel: (modelId: string) => void;
   thinkingEffort: ThinkingEffort;
   onSelectThinkingEffort: (effort: ThinkingEffort) => void;
-  enableWebSearch: boolean;
-  onToggleWebSearch: () => void;
+  webSearchMode: 'auto' | 'on' | 'off';
+  onCycleWebSearchMode: () => void;
   onOpenCowork: () => void;
   activeProject: ProjectItem | null;
   messages: ChatMessage[];
@@ -81,8 +81,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSelectModel,
   thinkingEffort,
   onSelectThinkingEffort,
-  enableWebSearch,
-  onToggleWebSearch,
+  webSearchMode,
+  onCycleWebSearchMode,
   onOpenCowork,
   activeProject,
   messages,
@@ -1093,19 +1093,48 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </span>
               </button>
 
-              {/* Live Web Search Toggle (Gemini Google Search Grounding) */}
+              {/* Smart Live Web Search Mode: Auto (default) -> Always On -> Off */}
               <button
                 type="button"
-                onClick={onToggleWebSearch}
-                className={`inline-flex items-center justify-center gap-1 h-9 px-2.5 sm:py-1.5 rounded-full sm:rounded-xl border text-xs font-medium active:scale-95 transition-all cursor-pointer shrink-0 ${
-                  enableWebSearch
-                    ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-400'
-                    : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                onClick={onCycleWebSearchMode}
+                className={`relative inline-flex items-center justify-center gap-1 h-9 px-2.5 sm:py-1.5 rounded-full sm:rounded-xl border text-xs font-medium active:scale-95 transition-all cursor-pointer shrink-0 ${
+                  webSearchMode === 'on'
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-400'
+                    : webSearchMode === 'auto'
+                      ? 'bg-[var(--accent)]/8 border-[var(--accent)]/25 text-[var(--accent)]'
+                      : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
                 }`}
-                title={lang === 'fa' ? 'جستجوی زنده در وب (مثل Gemini / ChatGPT Search)' : 'Live Web Search Grounding'}
+                title={
+                  webSearchMode === 'auto'
+                    ? lang === 'fa'
+                      ? 'جستجوی وب خودکار (هرجا لازم باشد خودش سرچ می‌کند) — برای همیشه روشن کلیک کنید'
+                      : 'Auto Web Search (searches automatically when needed) — tap for Always On'
+                    : webSearchMode === 'on'
+                      ? lang === 'fa'
+                        ? 'جستجوی وب همیشه روشن — برای خاموش کردن کلیک کنید'
+                        : 'Web Search Always On — tap to turn Off'
+                      : lang === 'fa'
+                        ? 'جستجوی وب خاموش — برای حالت خودکار کلیک کنید'
+                        : 'Web Search Off — tap for Auto'
+                }
               >
                 <Globe className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-                <span className="hidden sm:inline">{lang === 'fa' ? 'وب' : 'Web'}</span>
+                {webSearchMode === 'auto' && (
+                  <span className="sm:hidden absolute top-1.5 end-1.5 w-1.5 h-1.5 rounded-full bg-[var(--accent)]" />
+                )}
+                <span className="hidden sm:inline">
+                  {webSearchMode === 'auto'
+                    ? lang === 'fa'
+                      ? 'وب خودکار'
+                      : 'Web Auto'
+                    : webSearchMode === 'on'
+                      ? lang === 'fa'
+                        ? 'وب روشن'
+                        : 'Web On'
+                      : lang === 'fa'
+                        ? 'وب خاموش'
+                        : 'Web Off'}
+                </span>
               </button>
 
               {/* Voice Input (Persian & English Dictation) */}
