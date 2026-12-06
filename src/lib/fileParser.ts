@@ -97,13 +97,13 @@ export async function parseChatAttachment(file: File): Promise<ChatAttachment> {
 
 function decodeXmlText(xml: string): string {
   return xml
-    .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
     .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&amp;/g, '&');
 }
 
 async function extractDocxText(buffer: ArrayBuffer): Promise<string> {
