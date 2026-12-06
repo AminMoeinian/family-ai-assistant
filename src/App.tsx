@@ -583,6 +583,12 @@ export const App: React.FC = () => {
         onRenameChat={async (chatId, newTitle) => {
           await updateChatThread(authUser.uid, chatId, { title: newTitle });
         }}
+        onMoveChatToProject={async (chatId, projectId) => {
+          await updateChatThread(authUser.uid, chatId, { projectId });
+          if (activeChatId === chatId) {
+            setActiveProjectId(projectId);
+          }
+        }}
         onCreateProject={() => setProjectModalState({ open: true, editing: null })}
         onEditProject={(proj) => setProjectModalState({ open: true, editing: proj })}
         onOpenUsage={() => navigateTo('usage')}

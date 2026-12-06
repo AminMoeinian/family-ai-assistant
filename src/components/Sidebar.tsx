@@ -1,10 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Plus,
   Search,
   MessageSquare,
   Folder,
   FolderKanban,
+  FolderInput,
+  FolderPlus,
   ChevronRight,
   ChevronDown,
   Trash2,
@@ -15,6 +17,8 @@ import {
   Sparkles,
   X,
   BarChart3,
+  Check,
+  GripVertical,
 } from 'lucide-react';
 import type { ChatThread, ProjectItem, UsageLogEntry, UserProfile } from '../types';
 import { useI18n } from '../i18n';
@@ -34,6 +38,7 @@ interface SidebarProps {
   onSelectChat: (chatId: string) => void;
   onDeleteChat: (chatId: string) => void;
   onRenameChat: (chatId: string, newTitle: string) => void;
+  onMoveChatToProject: (chatId: string, projectId: string | null) => void;
   onCreateProject: () => void;
   onEditProject: (project: ProjectItem) => void;
   onOpenUsage: () => void;
@@ -56,6 +61,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectChat,
   onDeleteChat,
   onRenameChat,
+  onMoveChatToProject,
   onCreateProject,
   onEditProject,
   onOpenUsage,
@@ -64,10 +70,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSignOut,
 }) => {
   const { lang, t } = useI18n();
+  const isFa = lang === 'fa';
   const [search, setSearch] = useState('');
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
+  const [draggingChatId, setDraggingChatId] = useState<string | null>(null);
+  const [dragOverTarget, setDragOverTarget] = useState<string | null>(null); // projectId or '__unfiled__'
+  const [addingToProjectId, setAddingToProjectId] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    chat: ChatThread;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [contextMenu]);
+
+  const openChatContextMenu = (e: React.MouseEvent, chat: ChatThread) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuWidth = 224;
+    const menuHeight = 280;
+    const x = Math.min(e.clientX, window.innerWidth - menuWidth - 12);
+    const y = Math.min(e.clientY, window.innerHeight - menuHeight - 12);
+    setContextMenu({ chat, x: Math.max(8, x), y: Math.max(8, y) });
+  };
 
   const filteredChats = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -108,16 +147,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const renderChatRow = (chat: ChatThread) => {
     const isActive = chat.id === activeChatId;
     const isRenaming = renamingId === chat.id;
+    const isDragging = draggingChatId === chat.id;
 
     return (
       <div
         key={chat.id}
-        className={`group flex items-center gap-2 px-2.5 py-2 rounded-xl text-sm transition-colors ${
+        draggable={!isRenaming}
+        onDragStart={(e) => {
+          setDraggingChatId(chat.id);
+          e.dataTransfer.setData('text/plain', chat.id);
+          e.dataTransfer.effectAllowed = 'move';
+        }}
+        onDragEnd={() => {
+          setDraggingChatId(null);
+          setDragOverTarget(null);
+        }}
+        onContextMenu={(e) => openChatContextMenu(e, chat)}
+        className={`group flex items-center gap-2 px-2.5 py-2 rounded-xl text-sm transition-all ${
+          isDragging ? 'opacity-45 scale-[0.98]' : ''
+        } ${
           isActive
             ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs border border-[var(--border-subtle)]'
             : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]/70 hover:text-[var(--text-primary)]'
         }`}
       >
+        <GripVertical className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-45 cursor-grab hidden sm:block" />
         <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-70" />
         {isRenaming ? (
           <input
@@ -145,7 +199,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onSelectChat(chat.id);
               onCloseMobile();
             }}
-            className="flex-1 min-w-0 text-left truncate text-[13px] cursor-pointer"
+            className="flex-1 min-w-0 text-start truncate text-[13px] cursor-pointer"
           >
             {chat.title}
           </button>
@@ -153,6 +207,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {!isRenaming && (
           <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+            {projects.length > 0 && (
+              <button
+                type="button"
+                onClick={(e) => openChatContextMenu(e, chat)}
+                className="p-1 rounded-md hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
+                title={isFa ? 'انتقال به پوشه / پروژه' : 'Move to folder / project'}
+              >
+                <FolderInput className="w-3 h-3" />
+              </button>
+            )}
             <button
               type="button"
               onClick={(e) => {
@@ -161,7 +225,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 setRenameText(chat.title);
               }}
               className="p-1 rounded-md hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
-              title="Rename"
+              title={isFa ? 'تغییر نام' : 'Rename'}
             >
               <Pencil className="w-3 h-3" />
             </button>
@@ -172,7 +236,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onDeleteChat(chat.id);
               }}
               className="p-1 rounded-md hover:bg-[var(--bg-elevated)] hover:text-red-500 text-[var(--text-secondary)] cursor-pointer"
-              title="Delete chat"
+              title={isFa ? 'حذف گفتگو' : 'Delete chat'}
             >
               <Trash2 className="w-3 h-3" />
             </button>
@@ -261,9 +325,40 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 const isExpanded = expandedProjects[proj.id] ?? true;
                 const projChats = filteredChats.filter((c) => c.projectId === proj.id);
                 const isProjActive = activeProjectId === proj.id && !activeChatId;
+                const isDropOver = dragOverTarget === proj.id;
+                const isPickingChats = addingToProjectId === proj.id;
+                const availableToAdd = chats.filter((c) => c.projectId !== proj.id);
 
                 return (
-                  <div key={proj.id}>
+                  <div
+                    key={proj.id}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverTarget !== proj.id) setDragOverTarget(proj.id);
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                        setDragOverTarget((cur) => (cur === proj.id ? null : cur));
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const droppedChatId =
+                        e.dataTransfer.getData('text/plain') || draggingChatId;
+                      setDragOverTarget(null);
+                      setDraggingChatId(null);
+                      if (droppedChatId) {
+                        onMoveChatToProject(droppedChatId, proj.id);
+                        setExpandedProjects((prev) => ({ ...prev, [proj.id]: true }));
+                      }
+                    }}
+                    className={`rounded-xl transition-all ${
+                      isDropOver
+                        ? 'ring-2 ring-[var(--accent)] bg-[var(--accent)]/10'
+                        : ''
+                    }`}
+                  >
                     <div
                       className={`group flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-xs font-medium transition-colors ${
                         isProjActive
@@ -299,12 +394,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           onNewChat(proj.id);
                           onCloseMobile();
                         }}
-                        className="flex-1 min-w-0 text-left truncate cursor-pointer"
-                        title={`New chat in ${proj.name}`}
+                        className="flex-1 min-w-0 text-start truncate cursor-pointer"
+                        title={isFa ? `گفتگوی جدید در ${proj.name}` : `New chat in ${proj.name}`}
                       >
                         {proj.name}
                       </button>
-                      <div className="hidden group-hover:flex items-center gap-0.5">
+                      <div className="flex items-center gap-0.5 opacity-80 group-hover:opacity-100">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setAddingToProjectId((cur) => (cur === proj.id ? null : proj.id));
+                            setExpandedProjects((prev) => ({ ...prev, [proj.id]: true }));
+                          }}
+                          className={`p-1 rounded hover:bg-[var(--bg-elevated)] cursor-pointer ${
+                            isPickingChats
+                              ? 'text-[var(--accent)] bg-[var(--bg-elevated)]'
+                              : 'text-[var(--text-secondary)]'
+                          }`}
+                          title={isFa ? 'افزودن چت‌های موجود به این پوشه' : 'Add existing chats to folder'}
+                        >
+                          <FolderPlus className="w-3 h-3" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -312,7 +423,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             onCloseMobile();
                           }}
                           className="p-1 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
-                          title="New chat in project"
+                          title={isFa ? 'چت جدید در این پوشه' : 'New chat in folder'}
                         >
                           <Plus className="w-3 h-3" />
                         </button>
@@ -320,15 +431,52 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           type="button"
                           onClick={() => onEditProject(proj)}
                           className="p-1 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
-                          title="Edit project settings & files"
+                          title={isFa ? 'تنظیمات پوشه' : 'Edit folder & files'}
                         >
                           <Settings className="w-3 h-3" />
                         </button>
                       </div>
                     </div>
 
+                    {/* Inline "Add existing chats to folder" picker */}
+                    {isPickingChats && (
+                      <div className="mx-2 my-1.5 p-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--accent)]/35 space-y-1 shadow-2xs">
+                        <div className="flex items-center justify-between text-[10px] font-semibold text-[var(--text-secondary)] px-1">
+                          <span>
+                            {isFa ? `افزودن چت به «${proj.name}»` : `Add chats to "${proj.name}"`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setAddingToProjectId(null)}
+                            className="hover:text-[var(--text-primary)] cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                        {availableToAdd.length === 0 ? (
+                          <div className="text-[11px] text-[var(--text-secondary)] px-1 py-1">
+                            {isFa ? 'چت دیگری برای افزودن نیست.' : 'No other chats to add.'}
+                          </div>
+                        ) : (
+                          <div className="max-h-36 overflow-y-auto space-y-0.5">
+                            {availableToAdd.map((c) => (
+                              <button
+                                key={c.id}
+                                type="button"
+                                onClick={() => onMoveChatToProject(c.id, proj.id)}
+                                className="w-full text-start flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[11px] text-[var(--text-primary)] cursor-pointer"
+                              >
+                                <span className="truncate">{c.title}</span>
+                                <Plus className="w-3 h-3 text-[var(--accent)] shrink-0" />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {isExpanded && projChats.length > 0 && (
-                      <div className="ml-4 pl-2 border-l border-[var(--border-subtle)] mt-0.5 space-y-0.5">
+                      <div className="ms-4 ps-2 border-s border-[var(--border-subtle)] mt-0.5 space-y-0.5">
                         {projChats.map(renderChatRow)}
                       </div>
                     )}
@@ -339,10 +487,41 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
 
-        {/* Recent Unfiled Chats */}
-        <div>
-          <div className="px-2 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-            {t('recentChats')}
+        {/* Recent Unfiled Chats (also accepts drag-drop to remove from folder) */}
+        <div
+          onDragOver={(e) => {
+            if (!draggingChatId) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            if (dragOverTarget !== '__unfiled__') setDragOverTarget('__unfiled__');
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+              setDragOverTarget((cur) => (cur === '__unfiled__' ? null : cur));
+            }
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            const droppedChatId = e.dataTransfer.getData('text/plain') || draggingChatId;
+            setDragOverTarget(null);
+            setDraggingChatId(null);
+            if (droppedChatId) {
+              onMoveChatToProject(droppedChatId, null);
+            }
+          }}
+          className={`rounded-xl transition-all ${
+            dragOverTarget === '__unfiled__'
+              ? 'ring-2 ring-[var(--accent)]/60 bg-[var(--accent)]/6 p-1'
+              : ''
+          }`}
+        >
+          <div className="px-2 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)] flex items-center justify-between">
+            <span>{t('recentChats')}</span>
+            {draggingChatId && (
+              <span className="text-[10px] font-normal text-[var(--accent)]">
+                {isFa ? 'رها کنید برای خارج کردن' : 'Drop to unfile'}
+              </span>
+            )}
           </div>
           {unfiledChats.length === 0 ? (
             <p className="px-2.5 text-xs text-[var(--text-secondary)]/80">
@@ -467,6 +646,95 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={onCloseMobile}
           />
           <div className="relative z-10 h-full">{sidebarContent}</div>
+        </div>
+      )}
+
+      {/* Right-Click Context Menu for Chats (Move to Folder / Rename / Delete) */}
+      {contextMenu && (
+        <div
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 w-56 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-xl p-1.5 text-xs"
+        >
+          <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+            {isFa ? 'انتقال به پوشه / پروژه' : 'Move to Folder / Project'}
+          </div>
+          {projects.length === 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                setContextMenu(null);
+                onCreateProject();
+              }}
+              className="w-full text-start flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--accent)] cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {isFa ? 'ساخت پوشه جدید' : 'Create a folder first'}
+            </button>
+          ) : (
+            <div className="max-h-40 overflow-y-auto space-y-0.5">
+              {projects.map((proj) => {
+                const isCurrent = contextMenu.chat.projectId === proj.id;
+                return (
+                  <button
+                    key={proj.id}
+                    type="button"
+                    onClick={() => {
+                      onMoveChatToProject(contextMenu.chat.id, proj.id);
+                      setExpandedProjects((prev) => ({ ...prev, [proj.id]: true }));
+                      setContextMenu(null);
+                    }}
+                    className="w-full text-start flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: proj.color }} />
+                      <span className="truncate">{proj.name}</span>
+                    </span>
+                    {isCurrent && <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />}
+                  </button>
+                );
+              })}
+              {contextMenu.chat.projectId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onMoveChatToProject(contextMenu.chat.id, null);
+                    setContextMenu(null);
+                  }}
+                  className="w-full text-start flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  {isFa ? 'خارج کردن از پوشه' : 'Remove from folder'}
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+          <button
+            type="button"
+            onClick={() => {
+              setRenamingId(contextMenu.chat.id);
+              setRenameText(contextMenu.chat.title);
+              setContextMenu(null);
+            }}
+            className="w-full text-start flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-primary)] cursor-pointer"
+          >
+            <Pencil className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+            {isFa ? 'تغییر نام' : 'Rename'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onDeleteChat(contextMenu.chat.id);
+              setContextMenu(null);
+            }}
+            className="w-full text-start flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-red-500/10 text-red-600 dark:text-red-400 cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            {isFa ? 'حذف گفتگو' : 'Delete'}
+          </button>
         </div>
       )}
     </>
