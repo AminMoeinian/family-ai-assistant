@@ -25,9 +25,6 @@ export interface Env {
   COHERE_API_KEY?: string;
   OPENAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
-  // Optional Google Drive Storage Bridge (stores full images/files in your 2 TB Google Drive!)
-  DRIVE_BRIDGE_URL?: string;
-  DRIVE_BRIDGE_SECRET?: string;
 }
 
 type ProviderId =
@@ -741,50 +738,10 @@ export default {
         {
           ok: true,
           providers: getConfiguredProviders(env),
-          driveConnected: Boolean(env.DRIVE_BRIDGE_URL && env.DRIVE_BRIDGE_SECRET),
         },
         200,
         cors
       );
-    }
-
-    // 1b. Authenticated Google Drive Storage Proxy (`POST /drive/upload` & `POST /drive/download`)
-    if ((url.pathname === '/drive/upload' || url.pathname === '/drive/download') && req.method === 'POST') {
-      if (!env.DRIVE_BRIDGE_URL || !env.DRIVE_BRIDGE_SECRET) {
-        return jsonResponse({ error: 'Google Drive bridge not configured yet.' }, 503, cors);
-      }
-      const authHeader = req.headers.get('Authorization') || '';
-      if (!authHeader.startsWith('Bearer ')) {
-        return jsonResponse({ error: 'Missing Authorization Bearer token.' }, 401, cors);
-      }
-      const idToken = authHeader.slice(7).trim();
-      let verified: { uid: string; email: string };
-      try {
-        verified = await verifyFirebaseIdToken(idToken, env.FIREBASE_PROJECT_ID);
-      } catch {
-        return jsonResponse({ error: 'Invalid auth token.' }, 401, cors);
-      }
-      const member = await fetchApprovedMember(env.FIREBASE_PROJECT_ID, verified.uid, idToken);
-      if (!member || member.status !== 'approved') {
-        return jsonResponse({ error: 'Account not approved.' }, 403, cors);
-      }
-
-      const payload = (await req.json().catch(() => ({}))) as Record<string, unknown>;
-      const bridgeRes = await fetch(env.DRIVE_BRIDGE_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...payload,
-          action: url.pathname === '/drive/upload' ? 'upload' : 'download',
-          uid: verified.uid,
-          secret: env.DRIVE_BRIDGE_SECRET,
-        }),
-      });
-      const data = (await bridgeRes.json().catch(() => ({ ok: false, error: 'Invalid Drive response' }))) as Record<
-        string,
-        unknown
-      >;
-      return jsonResponse(data, data.ok ? 200 : 502, cors);
     }
 
     // 2. Live model discovery across all configured providers (returns ONLY model IDs, NEVER keys!)

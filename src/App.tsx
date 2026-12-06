@@ -38,11 +38,8 @@ import {
   subscribeUserUsageLogs,
   updateChatThread,
 } from './lib/firebase';
-import {
-  streamChatCompletion,
-  triggerMemoryExtraction,
-  uploadAttachmentToDrive,
-} from './lib/api';
+import { streamChatCompletion, triggerMemoryExtraction } from './lib/api';
+import { saveMediaToVault } from './lib/mediaVault';
 import { DEFAULT_MODELS } from './lib/defaultModels';
 import { AuthView } from './components/AuthView';
 import { PendingApprovalView } from './components/PendingApprovalView';
@@ -400,22 +397,21 @@ export const App: React.FC = () => {
       pushHashRoute(`/chat/${encodeURIComponent(chatId)}`);
     }
 
-    // Back up full-res images & files to Admin's 2 TB Google Drive (`AI Storge`) if connected
-    const enrichedAttachments: ChatAttachment[] =
-      attachments.length > 0
-        ? await Promise.all(
-            attachments.map(async (att) => {
-              const driveFileId = await uploadAttachmentToDrive(att);
-              return driveFileId ? { ...att, driveFileId } : att;
-            })
-          )
-        : [];
+    // Save full-resolution images strictly in the user's own device IndexedDB vault
+    // while Firestore stores only a tiny ~5KB thumbnail (saving 95%+ of the 1 GB quota!).
+    if (attachments.length > 0) {
+      await Promise.all(
+        attachments.map((att) =>
+          att.kind === 'image' && att.dataUrl ? saveMediaToVault(att.id, att.dataUrl) : Promise.resolve()
+        )
+      );
+    }
 
     const now = Date.now();
     await addChatMessage(authUser.uid, chatId, {
       role: 'user',
       content: content.trim(),
-      attachments: enrichedAttachments.length > 0 ? enrichedAttachments : undefined,
+      attachments: attachments.length > 0 ? attachments : undefined,
       createdAt: now,
     });
 
@@ -430,7 +426,7 @@ export const App: React.FC = () => {
         content: m.content,
         attachments: m.attachments,
       })),
-      { role: 'user' as const, content: content.trim(), attachments: enrichedAttachments },
+      { role: 'user' as const, content: content.trim(), attachments },
     ];
 
     await runAssistantStream(chatId, projectId, history, displayText);

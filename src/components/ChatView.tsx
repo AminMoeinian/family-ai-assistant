@@ -40,7 +40,7 @@ import { ModelSelector } from './ModelSelector';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { useI18n } from '../i18n';
 import { parseChatAttachment } from '../lib/fileParser';
-import { downloadAttachmentFromDrive } from '../lib/api';
+import { loadMediaFromVault } from '../lib/mediaVault';
 
 interface ChatViewProps {
   profile: UserProfile;
@@ -619,9 +619,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                     onClick={async () => {
                                       const preview = att.dataUrl || att.thumbnailUrl!;
                                       setLightboxImage(preview);
-                                      if (!att.dataUrl && att.driveFileId) {
-                                        const full = await downloadAttachmentFromDrive(att.driveFileId);
-                                        if (full) setLightboxImage(full);
+                                      if (!att.dataUrl) {
+                                        const localFull = await loadMediaFromVault(att.id);
+                                        if (localFull) setLightboxImage(localFull);
                                       }
                                     }}
                                     className="block rounded-xl overflow-hidden border border-[var(--border-subtle)] hover:opacity-90 transition-opacity cursor-pointer"
