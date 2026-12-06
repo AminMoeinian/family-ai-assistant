@@ -1,0 +1,32 @@
+{
+  "name": "family-ai-assistant",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Modern, family-friendly multi-model AI Chat Web Application hosted on GitHub Pages with a Firebase Auth, Firestore, and Cloud Functions v2 backend.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "firebase": "^11.4.0",
+    "highlight.js": "^11.11.1",
+    "lucide-react": "^0.511.0",
+    "pdfjs-dist": "^4.10.38",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-markdown": "^10.1.0",
+    "rehype-highlight": "^7.0.2",
+    "remark-gfm": "^4.0.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.4",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

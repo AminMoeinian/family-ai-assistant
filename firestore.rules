@@ -1,0 +1,268 @@
+rules_version = '2';
+
+// =============================================================================
+// Family AI Assistant — Cloud Firestore Security Rules
+// =============================================================================
+//
+// Security Guarantees:
+// 1. Pending Approval Gate:
+//    - New sign-ups create users/{uid} with role == 'user' and status == 'pending'.
+//    - Users CANNOT access chats, projects, memories, or model configs until
+//      an admin changes their status to 'approved'.
+// 2. Privilege Escalation Prevention:
+//    - Users can NEVER modify their own `role`, `status`, `dailyLimit`, or
+//      `dailyUsage` fields. Only admins (`role == 'admin'`) can approve,
+//      suspend, or adjust quotas for users.
+// 3. Strict Ownership Isolation:
+//    - Approved users can ONLY read/write their own subcollections
+//      (`users/{uid}/chats`, `users/{uid}/projects`, `users/{uid}/memories`).
+//    - Even admins cannot read other family members' private chats or memories.
+// 4. Zero Secrets in Firestore:
+//    - `config/models` stores only public-safe model metadata (friendly name,
+//      provider identifier, model ID, enabled flag, badges). All API keys live
+//      exclusively in Firebase Secret Manager inside Cloud Functions v2.
+//
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Helper Functions
+    // -------------------------------------------------------------------------
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function userDoc(uid) {
+      return get(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function userExists(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
+
+    // True only when the authenticated user has been approved by an admin
+    function isApproved() {
+      return isAuthenticated() &&
+        userExists(request.auth.uid) &&
+        userDoc(request.auth.uid).data.status == 'approved';
+    }
+
+    // True only when the authenticated user is an approved admin
+    function isAdmin() {
+      return isAuthenticated() &&
+        userExists(request.auth.uid) &&
+        userDoc(request.auth.uid).data.role == 'admin' &&
+        userDoc(request.auth.uid).data.status == 'approved';
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        (email.size() == 0 ||
+          email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"));
+    }
+
+    // -------------------------------------------------------------------------
+    // Domain Validators
+    // -------------------------------------------------------------------------
+
+    function isValidNewUser(data) {
+      let allowed = [
+        'email',
+        'displayName',
+        'photoURL',
+        'role',
+        'status',
+        'dailyLimit',
+        'dailyUsage',
+        'memoryEnabled',
+        'createdAt',
+        'lastLoginAt'
+      ];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(['email', 'displayName', 'role', 'status', 'dailyLimit', 'dailyUsage', 'createdAt', 'lastLoginAt']) &&
+        data.email is string && data.email.size() <= 200 && isValidEmail(data.email) &&
+        data.displayName is string && data.displayName.size() <= 100 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
+        data.role == 'user' &&
+        data.status == 'pending' &&
+        data.dailyLimit is int && data.dailyLimit >= 0 && data.dailyLimit <= 1000 &&
+        data.dailyUsage is map &&
+        data.dailyUsage.keys().hasOnly(['date', 'count']) &&
+        data.dailyUsage.date is string &&
+        data.dailyUsage.count == 0 &&
+        (!('memoryEnabled' in data) || data.memoryEnabled is bool) &&
+        data.createdAt is timestamp &&
+        data.lastLoginAt is timestamp;
+    }
+
+    function isValidSelfUserUpdate(data) {
+      // Non-admin users may only update displayName, photoURL, memoryEnabled, and lastLoginAt
+      return areImmutableFieldsUnchanged(['role', 'status', 'dailyLimit', 'dailyUsage', 'createdAt', 'email']) &&
+        data.displayName is string && data.displayName.size() <= 100 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
+        (!('memoryEnabled' in data) || data.memoryEnabled is bool);
+    }
+
+    function isValidAdminUserUpdate(data) {
+      return areImmutableFieldsUnchanged(['createdAt']) &&
+        data.role in ['user', 'admin'] &&
+        data.status in ['pending', 'approved', 'suspended'] &&
+        data.dailyLimit is int && data.dailyLimit >= 0 && data.dailyLimit <= 10000;
+    }
+
+    function isValidProject(data) {
+      let allowed = [
+        'name',
+        'description',
+        'color',
+        'type',
+        'systemInstructions',
+        'contextFiles',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(['name', 'type', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+        (!('color' in data) || (data.color is string && data.color.size() <= 30)) &&
+        data.type in ['folder', 'project'] &&
+        (!('systemInstructions' in data) || (data.systemInstructions is string && data.systemInstructions.size() <= 8000)) &&
+        (!('contextFiles' in data) || (data.contextFiles is list && data.contextFiles.size() <= 10)) &&
+        data.createdAt is int &&
+        data.updatedAt is int;
+    }
+
+    function isValidChat(data) {
+      let allowed = [
+        'title',
+        'projectId',
+        'modelId',
+        'lastMessagePreview',
+        'messageCount',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(['title', 'modelId', 'createdAt', 'updatedAt']) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        (!('projectId' in data) || data.projectId == null || (data.projectId is string && data.projectId.size() <= 100)) &&
+        data.modelId is string && data.modelId.size() >= 1 && data.modelId.size() <= 120 &&
+        (!('lastMessagePreview' in data) || (data.lastMessagePreview is string && data.lastMessagePreview.size() <= 300)) &&
+        (!('messageCount' in data) || (data.messageCount is int && data.messageCount >= 0)) &&
+        data.createdAt is int &&
+        data.updatedAt is int;
+    }
+
+    function isValidMessage(data) {
+      let allowed = ['role', 'content', 'modelId', 'modelLabel', 'createdAt'];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(['role', 'content', 'createdAt']) &&
+        data.role in ['user', 'assistant'] &&
+        data.content is string && data.content.size() <= 100000 &&
+        (!('modelId' in data) || (data.modelId is string && data.modelId.size() <= 120)) &&
+        (!('modelLabel' in data) || (data.modelLabel is string && data.modelLabel.size() <= 120)) &&
+        data.createdAt is int;
+    }
+
+    function isValidMemory(data) {
+      let allowed = ['content', 'category', 'sourceChatId', 'createdAt', 'updatedAt'];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(['content', 'category', 'createdAt', 'updatedAt']) &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 500 &&
+        data.category in ['preference', 'fact', 'family', 'work', 'goal', 'other'] &&
+        (!('sourceChatId' in data) || data.sourceChatId == null || (data.sourceChatId is string && data.sourceChatId.size() <= 120)) &&
+        data.createdAt is int &&
+        data.updatedAt is int;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    // Global application configuration (e.g., enabled models & default limits)
+    match /config/{docId} {
+      // Only approved users (and admins) can read model config
+      allow read: if isApproved() || isAdmin();
+      // Only admins can update model config
+      allow write: if isAdmin();
+    }
+
+    // User profiles and private user subcollections
+    match /users/{userId} {
+      // Owner can read their own profile (needed to check pending/approved status);
+      // Admins can read and list all users for the Admin Approval Queue.
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+
+      // Any newly authenticated user can create their own pending profile
+      allow create: if isOwner(userId) && isValidNewUser(request.resource.data);
+
+      // Owner can update safe profile fields; Admin can approve/suspend/set limits
+      allow update: if (isOwner(userId) && isValidSelfUserUpdate(request.resource.data)) ||
+        (isAdmin() && isValidAdminUserUpdate(request.resource.data));
+
+      // Only admins can delete user documents
+      allow delete: if isAdmin();
+
+      // Folders & Projects — owner-only AND must be approved
+      match /projects/{projectId} {
+        allow read: if isOwner(userId) && isApproved();
+        allow create: if isOwner(userId) && isApproved() && isValidProject(request.resource.data);
+        allow update: if isOwner(userId) && isApproved() && isValidProject(request.resource.data) &&
+          areImmutableFieldsUnchanged(['createdAt']);
+        allow delete: if isOwner(userId) && isApproved();
+      }
+
+      // Chats & Messages — owner-only AND must be approved
+      match /chats/{chatId} {
+        allow read: if isOwner(userId) && isApproved();
+        allow create: if isOwner(userId) && isApproved() && isValidChat(request.resource.data);
+        allow update: if isOwner(userId) && isApproved() && isValidChat(request.resource.data) &&
+          areImmutableFieldsUnchanged(['createdAt']);
+        allow delete: if isOwner(userId) && isApproved();
+
+        match /messages/{messageId} {
+          allow read: if isOwner(userId) && isApproved();
+          allow create: if isOwner(userId) && isApproved() && isValidMessage(request.resource.data);
+          allow update: if isOwner(userId) && isApproved() && isValidMessage(request.resource.data) &&
+            areImmutableFieldsUnchanged(['createdAt']);
+          allow delete: if isOwner(userId) && isApproved();
+        }
+      }
+
+      // Persistent User Memories — owner-only AND must be approved
+      match /memories/{memoryId} {
+        allow read: if isOwner(userId) && isApproved();
+        allow create: if isOwner(userId) && isApproved() && isValidMemory(request.resource.data);
+        allow update: if isOwner(userId) && isApproved() && isValidMemory(request.resource.data) &&
+          areImmutableFieldsUnchanged(['createdAt']);
+        allow delete: if isOwner(userId) && isApproved();
+      }
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

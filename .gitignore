@@ -1,0 +1,22 @@
+# Dependencies
+node_modules
+functions/node_modules
+
+# Build outputs
+dist
+functions/lib
+
+# Local env files (public Firebase config for local dev only — never put AI keys here)
+.env
+.env.local
+.env.*.local
+
+# Firebase local emulator & debug logs
+.firebase
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+
+# OS / Editor
+.DS_Store
+*.tsbuildinfo

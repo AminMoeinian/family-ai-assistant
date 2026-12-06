@@ -1,0 +1,434 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Plus,
+  Search,
+  MessageSquare,
+  Folder,
+  FolderKanban,
+  ChevronRight,
+  ChevronDown,
+  Trash2,
+  Settings,
+  Shield,
+  LogOut,
+  Pencil,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import type { ChatThread, ProjectItem, UserProfile } from '../types';
+
+interface SidebarProps {
+  profile: UserProfile;
+  chats: ChatThread[];
+  projects: ProjectItem[];
+  activeChatId: string | null;
+  activeProjectId: string | null;
+  pendingCount?: number;
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
+  onNewChat: (projectId?: string | null) => void;
+  onSelectChat: (chatId: string) => void;
+  onDeleteChat: (chatId: string) => void;
+  onRenameChat: (chatId: string, newTitle: string) => void;
+  onCreateProject: () => void;
+  onEditProject: (project: ProjectItem) => void;
+  onOpenSettings: () => void;
+  onOpenAdmin: () => void;
+  onSignOut: () => void;
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  profile,
+  chats,
+  projects,
+  activeChatId,
+  activeProjectId,
+  pendingCount = 0,
+  mobileOpen,
+  onCloseMobile,
+  onNewChat,
+  onSelectChat,
+  onDeleteChat,
+  onRenameChat,
+  onCreateProject,
+  onEditProject,
+  onOpenSettings,
+  onOpenAdmin,
+  onSignOut,
+}) => {
+  const [search, setSearch] = useState('');
+  const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState('');
+
+  const filteredChats = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return chats;
+    return chats.filter(
+      (c) =>
+        c.title.toLowerCase().includes(q) ||
+        c.lastMessagePreview.toLowerCase().includes(q)
+    );
+  }, [chats, search]);
+
+  const unfiledChats = useMemo(
+    () => filteredChats.filter((c) => !c.projectId),
+    [filteredChats]
+  );
+
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const usedToday = profile.dailyUsage.date === todayStr ? profile.dailyUsage.count : 0;
+  const quotaPct =
+    profile.role === 'admin'
+      ? 0
+      : Math.min(100, Math.round((usedToday / Math.max(1, profile.dailyLimit)) * 100));
+
+  const toggleProject = (id: string) => {
+    setExpandedProjects((prev) => ({ ...prev, [id]: !(prev[id] ?? true) }));
+  };
+
+  const renderChatRow = (chat: ChatThread) => {
+    const isActive = chat.id === activeChatId;
+    const isRenaming = renamingId === chat.id;
+
+    return (
+      <div
+        key={chat.id}
+        className={`group flex items-center gap-2 px-2.5 py-2 rounded-xl text-sm transition-colors ${
+          isActive
+            ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-2xs border border-[var(--border-subtle)]'
+            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]/70 hover:text-[var(--text-primary)]'
+        }`}
+      >
+        <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-70" />
+        {isRenaming ? (
+          <input
+            autoFocus
+            value={renameText}
+            onChange={(e) => setRenameText(e.target.value)}
+            onBlur={() => {
+              if (renameText.trim()) onRenameChat(chat.id, renameText.trim());
+              setRenamingId(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                if (renameText.trim()) onRenameChat(chat.id, renameText.trim());
+                setRenamingId(null);
+              } else if (e.key === 'Escape') {
+                setRenamingId(null);
+              }
+            }}
+            className="flex-1 min-w-0 bg-[var(--bg-canvas)] px-1.5 py-0.5 rounded text-xs text-[var(--text-primary)] focus:outline-none"
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              onSelectChat(chat.id);
+              onCloseMobile();
+            }}
+            className="flex-1 min-w-0 text-left truncate text-[13px] cursor-pointer"
+          >
+            {chat.title}
+          </button>
+        )}
+
+        {!isRenaming && (
+          <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setRenamingId(chat.id);
+                setRenameText(chat.title);
+              }}
+              className="p-1 rounded-md hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
+              title="Rename"
+            >
+              <Pencil className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDeleteChat(chat.id);
+              }}
+              className="p-1 rounded-md hover:bg-[var(--bg-elevated)] hover:text-red-500 text-[var(--text-secondary)] cursor-pointer"
+              title="Delete chat"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const sidebarContent = (
+    <aside className="flex flex-col h-full w-72 bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)] select-none">
+      {/* Top Brand & New Chat */}
+      <div className="p-3.5 space-y-3">
+        <div className="flex items-center justify-between px-1">
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-lg bg-[var(--accent)] text-white flex items-center justify-center shadow-2xs">
+              <Sparkles className="w-4 h-4" />
+            </div>
+            <span className="font-serif-display text-lg font-medium text-[var(--text-primary)]">
+              Hearth AI
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            className="lg:hidden p-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            onNewChat(null);
+            onCloseMobile();
+          }}
+          className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-sm font-medium shadow-2xs transition-colors cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          New Chat
+        </button>
+
+        {/* Search */}
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search chats..."
+            className="w-full pl-8.5 pr-3 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]/70 focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/25"
+          />
+        </div>
+      </div>
+
+      {/* Scrollable Projects & Chats */}
+      <div className="flex-1 overflow-y-auto px-3 pb-4 space-y-5">
+        {/* Folders & Projects Section */}
+        <div>
+          <div className="flex items-center justify-between px-2 mb-1.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+              Projects & Folders
+            </span>
+            <button
+              type="button"
+              onClick={onCreateProject}
+              className="p-1 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
+              title="New Project or Folder"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {projects.length === 0 ? (
+            <button
+              type="button"
+              onClick={onCreateProject}
+              className="w-full text-left px-3 py-2.5 rounded-xl border border-dashed border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent)]/50 transition-colors cursor-pointer"
+            >
+              + Create a Project with custom instructions & PDFs
+            </button>
+          ) : (
+            <div className="space-y-1">
+              {projects.map((proj) => {
+                const isExpanded = expandedProjects[proj.id] ?? true;
+                const projChats = filteredChats.filter((c) => c.projectId === proj.id);
+                const isProjActive = activeProjectId === proj.id && !activeChatId;
+
+                return (
+                  <div key={proj.id}>
+                    <div
+                      className={`group flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-xs font-medium transition-colors ${
+                        isProjActive
+                          ? 'bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                          : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface)]/70'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleProject(proj.id)}
+                        className="p-0.5 text-[var(--text-secondary)] cursor-pointer"
+                      >
+                        {isExpanded ? (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      {proj.type === 'project' ? (
+                        <FolderKanban
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{ color: proj.color }}
+                        />
+                      ) : (
+                        <Folder
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{ color: proj.color }}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onNewChat(proj.id);
+                          onCloseMobile();
+                        }}
+                        className="flex-1 min-w-0 text-left truncate cursor-pointer"
+                        title={`New chat in ${proj.name}`}
+                      >
+                        {proj.name}
+                      </button>
+                      <div className="hidden group-hover:flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onNewChat(proj.id);
+                            onCloseMobile();
+                          }}
+                          className="p-1 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
+                          title="New chat in project"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onEditProject(proj)}
+                          className="p-1 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
+                          title="Edit project settings & files"
+                        >
+                          <Settings className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {isExpanded && projChats.length > 0 && (
+                      <div className="ml-4 pl-2 border-l border-[var(--border-subtle)] mt-0.5 space-y-0.5">
+                        {projChats.map(renderChatRow)}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Recent Unfiled Chats */}
+        <div>
+          <div className="px-2 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+            Recent Chats
+          </div>
+          {unfiledChats.length === 0 ? (
+            <p className="px-2.5 text-xs text-[var(--text-secondary)]/80">
+              {search ? 'No matching chats.' : 'Your conversations will appear here.'}
+            </p>
+          ) : (
+            <div className="space-y-0.5">{unfiledChats.map(renderChatRow)}</div>
+          )}
+        </div>
+      </div>
+
+      {/* Bottom Footer: Quota, Admin, Settings, Profile */}
+      <div className="p-3 border-t border-[var(--border-subtle)] space-y-2">
+        {profile.role !== 'admin' && (
+          <div className="px-2.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)] mb-1">
+              <span>Daily messages</span>
+              <span className="font-medium text-[var(--text-primary)]">
+                {usedToday} / {profile.dailyLimit}
+              </span>
+            </div>
+            <div className="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[var(--accent)] transition-all"
+                style={{ width: `${quotaPct}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {profile.role === 'admin' && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenAdmin();
+              onCloseMobile();
+            }}
+            className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] transition-colors cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Shield className="w-4 h-4 text-[var(--accent)]" />
+              Admin Panel
+            </span>
+            {pendingCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                {pendingCount} pending
+              </span>
+            )}
+          </button>
+        )}
+
+        <div className="flex items-center justify-between gap-2 px-1.5 pt-1">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-full bg-[var(--accent)]/15 text-[var(--accent)] font-semibold text-xs flex items-center justify-center shrink-0">
+              {profile.displayName.slice(0, 1).toUpperCase()}
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                {profile.displayName}
+              </div>
+              <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                {profile.email}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="p-2 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
+              title="Settings & Memory"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="p-2 rounded-lg text-[var(--text-secondary)] hover:text-red-500 hover:bg-[var(--bg-surface)] cursor-pointer"
+              title="Sign Out"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+  );
+
+  return (
+    <>
+      {/* Desktop Static Sidebar */}
+      <div className="hidden lg:block h-full shrink-0">{sidebarContent}</div>
+
+      {/* Mobile Slide-Over Drawer */}
+      {mobileOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
+            onClick={onCloseMobile}
+          />
+          <div className="relative z-10 h-full">{sidebarContent}</div>
+        </div>
+      )}
+    </>
+  );
+};

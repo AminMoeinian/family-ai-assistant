@@ -1,0 +1,550 @@
+import { initializeApp, type FirebaseApp } from 'firebase/app';
+import {
+  createUserWithEmailAndPassword,
+  getAuth,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type Auth,
+  type User,
+} from 'firebase/auth';
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  getFirestore,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  writeBatch,
+  type Firestore,
+} from 'firebase/firestore';
+import type {
+  ChatMessage,
+  ChatThread,
+  MemoryCategory,
+  ModelOption,
+  ProjectItem,
+  UserMemory,
+  UserProfile,
+  UserStatus,
+} from '../types';
+import { DEFAULT_MODELS } from './defaultModels';
+
+// Public Firebase Web App config (NEVER put AI provider API keys here).
+// Configure these via GitHub Actions repository variables (vars.VITE_FIREBASE_*)
+// or a local .env file for local development.
+export const firebaseConfig = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || '',
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || '',
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || '',
+};
+
+export const isFirebaseConfigured = Boolean(
+  firebaseConfig.apiKey &&
+    firebaseConfig.projectId &&
+    firebaseConfig.apiKey !== 'your-firebase-web-api-key' &&
+    firebaseConfig.projectId !== 'your-project-id'
+);
+
+let app: FirebaseApp | null = null;
+let authInstance: Auth | null = null;
+let dbInstance: Firestore | null = null;
+
+if (isFirebaseConfigured) {
+  app = initializeApp(firebaseConfig);
+  authInstance = getAuth(app);
+  dbInstance = getFirestore(app);
+}
+
+export const auth = authInstance;
+export const db = dbInstance;
+
+function requireAuth(): Auth {
+  if (!auth) throw new Error('Firebase is not configured yet. Follow SETUP.md to add your Firebase Web App config.');
+  return auth;
+}
+
+function requireDb(): Firestore {
+  if (!db) throw new Error('Firebase is not configured yet. Follow SETUP.md to add your Firebase Web App config.');
+  return db;
+}
+
+function toMillis(val: unknown): number {
+  if (val instanceof Timestamp) return val.toMillis();
+  if (typeof val === 'number') return val;
+  return Date.now();
+}
+
+function todayUtc(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function parseUserProfile(uid: string, data: Record<string, unknown>): UserProfile {
+  const usage = (data.dailyUsage || {}) as { date?: string; count?: number };
+  return {
+    uid,
+    email: String(data.email || ''),
+    displayName: String(data.displayName || 'Family Member'),
+    photoURL: typeof data.photoURL === 'string' ? data.photoURL : undefined,
+    role: data.role === 'admin' ? 'admin' : 'user',
+    status:
+      data.status === 'approved' || data.status === 'suspended' ? data.status : 'pending',
+    dailyLimit: typeof data.dailyLimit === 'number' ? data.dailyLimit : 30,
+    dailyUsage: {
+      date: typeof usage.date === 'string' ? usage.date : todayUtc(),
+      count: typeof usage.count === 'number' ? usage.count : 0,
+    },
+    memoryEnabled: data.memoryEnabled !== false,
+    createdAtMs: toMillis(data.createdAt),
+    lastLoginAtMs: toMillis(data.lastLoginAt),
+  };
+}
+
+// =============================================================================
+// Authentication
+// =============================================================================
+
+export function subscribeAuth(callback: (user: User | null) => void): () => void {
+  if (!auth) {
+    callback(null);
+    return () => {};
+  }
+  return onAuthStateChanged(auth, callback);
+}
+
+export async function signInWithGoogle(): Promise<User> {
+  const provider = new GoogleAuthProvider();
+  const cred = await signInWithPopup(requireAuth(), provider);
+  await ensureUserProfileExists(cred.user);
+  return cred.user;
+}
+
+export async function signInWithEmail(email: string, password: string): Promise<User> {
+  const cred = await signInWithEmailAndPassword(requireAuth(), email.trim(), password);
+  await ensureUserProfileExists(cred.user);
+  return cred.user;
+}
+
+export async function signUpWithEmail(
+  email: string,
+  password: string,
+  displayName: string
+): Promise<User> {
+  const cred = await createUserWithEmailAndPassword(requireAuth(), email.trim(), password);
+  const cleanName = displayName.trim() || email.split('@')[0] || 'Family Member';
+  await updateProfile(cred.user, { displayName: cleanName });
+  await ensureUserProfileExists(cred.user, cleanName);
+  return cred.user;
+}
+
+export async function sendPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(requireAuth(), email.trim());
+}
+
+export async function signOutUser(): Promise<void> {
+  if (auth) await signOut(auth);
+}
+
+/**
+ * Automatically creates `users/{uid}` with `role: "user"` and `status: "pending"`
+ * on first sign-up / Google Sign-In. Existing users only update `lastLoginAt`.
+ */
+export async function ensureUserProfileExists(
+  user: User,
+  overrideDisplayName?: string
+): Promise<void> {
+  const firestore = requireDb();
+  const ref = doc(firestore, 'users', user.uid);
+  const snap = await getDoc(ref);
+
+  if (!snap.exists()) {
+    const cleanName = (
+      overrideDisplayName ||
+      user.displayName ||
+      user.email?.split('@')[0] ||
+      'Family Member'
+    ).slice(0, 100);
+
+    await setDoc(ref, {
+      email: (user.email || '').slice(0, 200),
+      displayName: cleanName,
+      photoURL: (user.photoURL || '').slice(0, 500),
+      role: 'user',
+      status: 'pending',
+      dailyLimit: 30,
+      dailyUsage: { date: todayUtc(), count: 0 },
+      memoryEnabled: true,
+      createdAt: serverTimestamp(),
+      lastLoginAt: serverTimestamp(),
+    });
+  } else {
+    await updateDoc(ref, { lastLoginAt: serverTimestamp() }).catch(() => {});
+  }
+}
+
+export function subscribeUserProfile(
+  uid: string,
+  callback: (profile: UserProfile | null) => void
+): () => void {
+  const ref = doc(requireDb(), 'users', uid);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        callback(null);
+        return;
+      }
+      callback(parseUserProfile(snap.id, snap.data()));
+    },
+    () => callback(null)
+  );
+}
+
+export async function updateSelfPreferences(
+  uid: string,
+  updates: { displayName?: string; memoryEnabled?: boolean }
+): Promise<void> {
+  await updateDoc(doc(requireDb(), 'users', uid), {
+    ...updates,
+    lastLoginAt: serverTimestamp(),
+  });
+}
+
+// =============================================================================
+// Models Config (`config/models`)
+// =============================================================================
+
+export function subscribeModelsConfig(callback: (models: ModelOption[]) => void): () => void {
+  const ref = doc(requireDb(), 'config', 'models');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (snap.exists() && Array.isArray(snap.data().items) && snap.data().items.length > 0) {
+        const items = [...(snap.data().items as ModelOption[])].sort(
+          (a, b) => (a.sortOrder ?? 99) - (b.sortOrder ?? 99)
+        );
+        callback(items);
+      } else {
+        callback(DEFAULT_MODELS);
+      }
+    },
+    () => callback(DEFAULT_MODELS)
+  );
+}
+
+export async function saveModelsConfig(items: ModelOption[]): Promise<void> {
+  await setDoc(doc(requireDb(), 'config', 'models'), {
+    items,
+    updatedAt: Date.now(),
+  });
+}
+
+// =============================================================================
+// Projects & Folders (`users/{uid}/projects`)
+// =============================================================================
+
+export function subscribeProjects(
+  uid: string,
+  callback: (projects: ProjectItem[]) => void
+): () => void {
+  const q = query(
+    collection(requireDb(), 'users', uid, 'projects'),
+    orderBy('updatedAt', 'desc')
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: ProjectItem[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          name: String(data.name || 'Untitled Project'),
+          description: String(data.description || ''),
+          color: String(data.color || '#c25e3e'),
+          type: data.type === 'folder' ? 'folder' : 'project',
+          systemInstructions: String(data.systemInstructions || ''),
+          contextFiles: Array.isArray(data.contextFiles) ? data.contextFiles : [],
+          createdAt: Number(data.createdAt) || Date.now(),
+          updatedAt: Number(data.updatedAt) || Date.now(),
+        };
+      });
+      callback(list);
+    },
+    () => callback([])
+  );
+}
+
+export async function saveProject(
+  uid: string,
+  project: Omit<ProjectItem, 'id' | 'createdAt' | 'updatedAt'> & { id?: string; createdAt?: number }
+): Promise<string> {
+  const firestore = requireDb();
+  const now = Date.now();
+  // Cap total context file content at ~450KB to stay safely under Firestore's 1MB doc limit
+  let budget = 450_000;
+  const trimmedFiles = (project.contextFiles || []).slice(0, 10).map((f) => {
+    const content = f.content.slice(0, Math.max(0, budget));
+    budget -= content.length;
+    return {
+      id: f.id,
+      name: f.name.slice(0, 160),
+      size: f.size,
+      content,
+      addedAt: f.addedAt || now,
+    };
+  });
+
+  if (project.id) {
+    await updateDoc(doc(firestore, 'users', uid, 'projects', project.id), {
+      name: project.name.trim().slice(0, 100),
+      description: (project.description || '').trim().slice(0, 500),
+      color: project.color || '#c25e3e',
+      type: project.type,
+      systemInstructions: (project.systemInstructions || '').slice(0, 8000),
+      contextFiles: trimmedFiles,
+      updatedAt: now,
+    });
+    return project.id;
+  }
+
+  const created = await addDoc(collection(firestore, 'users', uid, 'projects'), {
+    name: project.name.trim().slice(0, 100),
+    description: (project.description || '').trim().slice(0, 500),
+    color: project.color || '#c25e3e',
+    type: project.type,
+    systemInstructions: (project.systemInstructions || '').slice(0, 8000),
+    contextFiles: trimmedFiles,
+    createdAt: now,
+    updatedAt: now,
+  });
+  return created.id;
+}
+
+export async function deleteProject(uid: string, projectId: string): Promise<void> {
+  await deleteDoc(doc(requireDb(), 'users', uid, 'projects', projectId));
+}
+
+// =============================================================================
+// Chats & Messages (`users/{uid}/chats`)
+// =============================================================================
+
+export function subscribeChats(
+  uid: string,
+  callback: (chats: ChatThread[]) => void
+): () => void {
+  const q = query(
+    collection(requireDb(), 'users', uid, 'chats'),
+    orderBy('updatedAt', 'desc')
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const chats: ChatThread[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          title: String(data.title || 'New Chat'),
+          projectId: typeof data.projectId === 'string' ? data.projectId : null,
+          modelId: String(data.modelId || 'fast-free'),
+          lastMessagePreview: String(data.lastMessagePreview || ''),
+          messageCount: Number(data.messageCount) || 0,
+          createdAt: Number(data.createdAt) || Date.now(),
+          updatedAt: Number(data.updatedAt) || Date.now(),
+        };
+      });
+      callback(chats);
+    },
+    () => callback([])
+  );
+}
+
+export async function createChatThread(
+  uid: string,
+  opts: { title: string; modelId: string; projectId?: string | null }
+): Promise<string> {
+  const now = Date.now();
+  const ref = await addDoc(collection(requireDb(), 'users', uid, 'chats'), {
+    title: opts.title.trim().slice(0, 160) || 'New Chat',
+    projectId: opts.projectId ?? null,
+    modelId: opts.modelId,
+    lastMessagePreview: '',
+    messageCount: 0,
+    createdAt: now,
+    updatedAt: now,
+  });
+  return ref.id;
+}
+
+export async function updateChatThread(
+  uid: string,
+  chatId: string,
+  updates: Partial<Pick<ChatThread, 'title' | 'projectId' | 'modelId' | 'lastMessagePreview' | 'messageCount'>>
+): Promise<void> {
+  await updateDoc(doc(requireDb(), 'users', uid, 'chats', chatId), {
+    ...updates,
+    updatedAt: Date.now(),
+  });
+}
+
+export async function deleteChatThread(uid: string, chatId: string): Promise<void> {
+  const firestore = requireDb();
+  const msgsSnap = await getDocs(
+    collection(firestore, 'users', uid, 'chats', chatId, 'messages')
+  );
+  const batch = writeBatch(firestore);
+  msgsSnap.docs.forEach((m) => batch.delete(m.ref));
+  batch.delete(doc(firestore, 'users', uid, 'chats', chatId));
+  await batch.commit();
+}
+
+export function subscribeMessages(
+  uid: string,
+  chatId: string,
+  callback: (messages: ChatMessage[]) => void
+): () => void {
+  const q = query(
+    collection(requireDb(), 'users', uid, 'chats', chatId, 'messages'),
+    orderBy('createdAt', 'asc')
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: ChatMessage[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          role: data.role === 'assistant' ? 'assistant' : 'user',
+          content: String(data.content || ''),
+          modelId: typeof data.modelId === 'string' ? data.modelId : undefined,
+          modelLabel: typeof data.modelLabel === 'string' ? data.modelLabel : undefined,
+          createdAt: Number(data.createdAt) || Date.now(),
+        };
+      });
+      callback(list);
+    },
+    () => callback([])
+  );
+}
+
+export async function addChatMessage(
+  uid: string,
+  chatId: string,
+  msg: Omit<ChatMessage, 'id'>
+): Promise<string> {
+  const ref = await addDoc(
+    collection(requireDb(), 'users', uid, 'chats', chatId, 'messages'),
+    {
+      role: msg.role,
+      content: msg.content.slice(0, 100000),
+      ...(msg.modelId ? { modelId: msg.modelId } : {}),
+      ...(msg.modelLabel ? { modelLabel: msg.modelLabel } : {}),
+      createdAt: msg.createdAt,
+    }
+  );
+  return ref.id;
+}
+
+// =============================================================================
+// Persistent User Memories (`users/{uid}/memories`)
+// =============================================================================
+
+export function subscribeMemories(
+  uid: string,
+  callback: (memories: UserMemory[]) => void
+): () => void {
+  const q = query(
+    collection(requireDb(), 'users', uid, 'memories'),
+    orderBy('updatedAt', 'desc')
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: UserMemory[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          content: String(data.content || ''),
+          category: (data.category as MemoryCategory) || 'fact',
+          sourceChatId: typeof data.sourceChatId === 'string' ? data.sourceChatId : null,
+          createdAt: Number(data.createdAt) || Date.now(),
+          updatedAt: Number(data.updatedAt) || Date.now(),
+        };
+      });
+      callback(list);
+    },
+    () => callback([])
+  );
+}
+
+export async function addUserMemory(
+  uid: string,
+  content: string,
+  category: MemoryCategory
+): Promise<void> {
+  const now = Date.now();
+  await addDoc(collection(requireDb(), 'users', uid, 'memories'), {
+    content: content.trim().slice(0, 500),
+    category,
+    sourceChatId: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
+export async function updateUserMemory(
+  uid: string,
+  memoryId: string,
+  content: string,
+  category: MemoryCategory
+): Promise<void> {
+  await updateDoc(doc(requireDb(), 'users', uid, 'memories', memoryId), {
+    content: content.trim().slice(0, 500),
+    category,
+    updatedAt: Date.now(),
+  });
+}
+
+export async function deleteUserMemory(uid: string, memoryId: string): Promise<void> {
+  await deleteDoc(doc(requireDb(), 'users', uid, 'memories', memoryId));
+}
+
+// =============================================================================
+// Admin Helpers (`users` collection)
+// =============================================================================
+
+export function subscribeAllUsers(callback: (users: UserProfile[]) => void): () => void {
+  const q = query(collection(requireDb(), 'users'), orderBy('createdAt', 'desc'));
+  return onSnapshot(
+    q,
+    (snap) => {
+      callback(snap.docs.map((d) => parseUserProfile(d.id, d.data())));
+    },
+    () => callback([])
+  );
+}
+
+export async function adminUpdateUser(
+  targetUid: string,
+  updates: { status?: UserStatus; role?: 'user' | 'admin'; dailyLimit?: number }
+): Promise<void> {
+  await updateDoc(doc(requireDb(), 'users', targetUid), updates);
+}
+
+export async function adminDeleteUserDocOnly(targetUid: string): Promise<void> {
+  await deleteDoc(doc(requireDb(), 'users', targetUid));
+}
