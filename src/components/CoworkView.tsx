@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Briefcase,
   CheckCircle2,
@@ -12,13 +12,16 @@ import {
   FileText,
   FolderOpen,
   Globe,
+  History,
   Layers,
   Loader2,
   Play,
+  Plus,
   Presentation,
   Save,
   Sparkles,
   Square,
+  Trash2,
   Upload,
   Wand2,
   X,
@@ -29,12 +32,18 @@ import {
 } from 'lucide-react';
 import type {
   ModelOption,
+  SavedCoworkSession,
   SharedProvidersConfig,
   ThinkingEffort,
   UserAiSettings,
   UserMemory,
   UserProfile,
 } from '../types';
+import {
+  deleteCoworkSession,
+  saveCoworkSession,
+  subscribeCoworkSessions,
+} from '../lib/firebase';
 import { useI18n } from '../i18n';
 import { ModelSelector } from './ModelSelector';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -165,6 +174,38 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
   const [runError, setRunError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  // Saved Cowork history (persisted in Firestore `users/{uid}/cowork_sessions`)
+  const [savedSessions, setSavedSessions] = useState<SavedCoworkSession[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+
+  useEffect(() => {
+    return subscribeCoworkSessions(profile.uid, setSavedSessions);
+  }, [profile.uid]);
+
+  const handleLoadSession = (s: SavedCoworkSession) => {
+    setActiveSessionId(s.id);
+    setGoal(s.goal);
+    setPlanSummary(s.planSummary);
+    setSteps(s.steps);
+    setDeliverables(s.deliverables);
+    setActiveDeliverableId(s.deliverables[0]?.id || null);
+    setSlideIdx(0);
+    setArtifactViewMode('preview');
+    setHistoryOpen(false);
+  };
+
+  const handleNewSession = () => {
+    setActiveSessionId(null);
+    setGoal('');
+    setPlanSummary('');
+    setSteps([]);
+    setDeliverables([]);
+    setActiveDeliverableId(null);
+    setRunError(null);
+    setHistoryOpen(false);
+  };
+
   // Deliverable viewer states
   const [slideIdx, setSlideIdx] = useState(0);
   const [artifactViewMode, setArtifactViewMode] = useState<'preview' | 'code'>('preview');
@@ -282,13 +323,17 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
 
       // Phase 2: Autonomous Step Execution Loop
       let accumulatedNotes = '';
+      let latestSteps = [...plan.steps];
+      let latestDeliverables: CoworkDeliverable[] = [];
+      const createdAt = Date.now();
+      let sessionId: string | undefined = undefined;
+
       for (let i = 0; i < plan.steps.length; i++) {
         if (controller.signal.aborted) break;
         const step = plan.steps[i];
         setLivePreviewText('');
-        setSteps((prev) =>
-          prev.map((s, idx) => (idx === i ? { ...s, status: 'running' } : s))
-        );
+        latestSteps = latestSteps.map((s, idx) => (idx === i ? { ...s, status: 'running' } : s));
+        setSteps(latestSteps);
 
         try {
           const result = await executeCoworkStep({
@@ -303,24 +348,37 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
 
           if (result.deliverable) {
             const newDel = result.deliverable;
-            setDeliverables((prev) => [...prev, newDel]);
+            latestDeliverables = [...latestDeliverables, newDel];
+            setDeliverables(latestDeliverables);
             setActiveDeliverableId(newDel.id);
             setSlideIdx(0);
           }
 
-          setSteps((prev) =>
-            prev.map((s, idx) =>
-              idx === i
-                ? { ...s, status: 'done', outputSummary: result.summaryText.slice(0, 140) }
-                : s
-            )
+          latestSteps = latestSteps.map((s, idx) =>
+            idx === i
+              ? { ...s, status: 'done', outputSummary: result.summaryText.slice(0, 140) }
+              : s
           );
+          setSteps(latestSteps);
+
+          // Persist progress automatically to Firestore Cowork History
+          sessionId = await saveCoworkSession(profile.uid, {
+            id: sessionId,
+            goal: activeGoal,
+            planSummary: plan.summary,
+            steps: latestSteps,
+            deliverables: latestDeliverables,
+            createdAt,
+            updatedAt: Date.now(),
+          }).catch(() => sessionId);
+          if (sessionId) setActiveSessionId(sessionId);
         } catch (err) {
           if (controller.signal.aborted) break;
           const msg = err instanceof Error ? err.message : 'Step failed';
-          setSteps((prev) =>
-            prev.map((s, idx) => (idx === i ? { ...s, status: 'error', error: msg } : s))
+          latestSteps = latestSteps.map((s, idx) =>
+            idx === i ? { ...s, status: 'error', error: msg } : s
           );
+          setSteps(latestSteps);
           setRunError(msg);
           break;
         }
@@ -361,9 +419,21 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
         },
         onStream: () => {},
       });
-      setDeliverables((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+      const nextDeliverables = deliverables.map((d) => (d.id === updated.id ? updated : d));
+      setDeliverables(nextDeliverables);
       setRefinePrompt('');
-      flashToast(isFa ? 'خروجی با موفقیت ویرایش شد!' : 'Deliverable updated!');
+      if (activeSessionId) {
+        saveCoworkSession(profile.uid, {
+          id: activeSessionId,
+          goal,
+          planSummary,
+          steps,
+          deliverables: nextDeliverables,
+          createdAt: savedSessions.find((s) => s.id === activeSessionId)?.createdAt || Date.now(),
+          updatedAt: Date.now(),
+        }).catch(() => {});
+      }
+      flashToast(isFa ? 'خروجی با موفقیت ویرایش و ذخیره شد!' : 'Deliverable updated & saved!');
     } catch (err) {
       setRunError(err instanceof Error ? err.message : 'Refinement failed.');
     } finally {
@@ -430,6 +500,33 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {/* Saved Cowork History Toggle */}
+          <button
+            type="button"
+            onClick={() => setHistoryOpen((h) => !h)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+              historyOpen
+                ? 'bg-[var(--accent)]/12 border-[var(--accent)]/40 text-[var(--accent)]'
+                : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+            title={isFa ? 'تاریخچه کارهای ذخیره شده Cowork' : 'Saved Cowork History'}
+          >
+            <History className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">
+              {isFa ? `تاریخچه (${savedSessions.length})` : `History (${savedSessions.length})`}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleNewSession}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+            title={isFa ? 'پروژه Cowork جدید' : 'New Cowork Run'}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">{isFa ? 'جدید' : 'New'}</span>
+          </button>
+
           {/* Web Search Toggle */}
           <button
             type="button"
@@ -482,6 +579,70 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
         {/* Left Execution Pane */}
         <div className="w-full lg:w-[420px] xl:w-[460px] shrink-0 border-b lg:border-b-0 lg:border-e border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/50 flex flex-col min-h-0 max-h-[52vh] lg:max-h-none">
           <div className="flex-1 overflow-y-auto p-4 space-y-4">
+            {/* Saved Cowork History List */}
+            {historyOpen && (
+              <div className="p-3.5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--accent)]/35 space-y-2.5 shadow-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                    <History className="w-3.5 h-3.5 text-[var(--accent)]" />
+                    {isFa ? 'کارهای ذخیره‌شده Cowork' : 'Saved Cowork Sessions'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryOpen(false)}
+                    className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                {savedSessions.length === 0 ? (
+                  <p className="text-xs text-[var(--text-secondary)] py-2">
+                    {isFa
+                      ? 'هنوز پروژه Cowork ذخیره نشده است. هر اجرا خودکار اینجا ذخیره می‌شود.'
+                      : 'No saved Cowork runs yet. Every run saves here automatically.'}
+                  </p>
+                ) : (
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                    {savedSessions.map((s) => (
+                      <div
+                        key={s.id}
+                        className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border text-xs transition-colors ${
+                          s.id === activeSessionId
+                            ? 'bg-[var(--accent)]/10 border-[var(--accent)]/40'
+                            : 'bg-[var(--bg-canvas)] border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleLoadSession(s)}
+                          className="flex-1 min-w-0 text-start cursor-pointer"
+                        >
+                          <div className="font-medium text-[var(--text-primary)] truncate">
+                            {s.goal}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-secondary)] mt-0.5">
+                            {s.deliverables.length} {isFa ? 'خروجی' : 'deliverables'} ·{' '}
+                            {new Date(s.updatedAt).toLocaleDateString()}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            deleteCoworkSession(profile.uid, s.id);
+                            if (activeSessionId === s.id) handleNewSession();
+                          }}
+                          className="p-1 text-[var(--text-secondary)] hover:text-red-500 shrink-0 cursor-pointer"
+                          title={isFa ? 'حذف' : 'Delete'}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Goal Box */}
             <div className="p-3.5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-3 shadow-2xs">
               <div className="flex items-center justify-between">
@@ -562,9 +723,18 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
                 )}
               </div>
 
-              {/* Connected Files Chips */}
+              {/* Connected Files Chips + Auto CLAUDE.md / INSTRUCTIONS.md detection */}
               {workspaceFiles.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
+                <div className="space-y-1.5 pt-1">
+                  {workspaceFiles.some((f) =>
+                    /^(claude|hearth|instructions|agents)\.md$/i.test(f.name)
+                  ) && (
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/12 border border-emerald-500/30 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {isFa ? 'فایل قوانین پوشه (CLAUDE.md / INSTRUCTIONS.md) خودکار بارگذاری شد' : 'Workspace rules file auto-loaded'}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-1.5">
                   {workspaceFiles.map((f) => (
                     <span
                       key={f.id}
@@ -583,6 +753,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
                       </button>
                     </span>
                   ))}
+                  </div>
                 </div>
               )}
             </div>

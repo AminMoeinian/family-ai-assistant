@@ -433,6 +433,30 @@ export const App: React.FC = () => {
     await runAssistantStream(activeChatId, effectiveProjectId, historyUpToUser, lastUserText);
   };
 
+  const handleEditMessage = async (messageIndex: number, newContent: string) => {
+    if (!authUser || !profile || !activeChatId || isStreaming) return;
+    const targetMsg = messages[messageIndex];
+    if (!targetMsg || targetMsg.role !== 'user') return;
+
+    const historyUpToEdited = [
+      ...messages.slice(0, messageIndex).map((m) => ({
+        role: m.role,
+        content: m.content,
+        attachments: m.attachments,
+      })),
+      { role: 'user' as const, content: newContent, attachments: targetMsg.attachments },
+    ];
+
+    await addChatMessage(authUser.uid, activeChatId, {
+      role: 'user',
+      content: newContent,
+      attachments: targetMsg.attachments,
+      createdAt: Date.now(),
+    });
+
+    await runAssistantStream(activeChatId, effectiveProjectId, historyUpToEdited, newContent);
+  };
+
   const handleStopStreaming = () => {
     abortRef.current?.abort();
   };
@@ -593,6 +617,7 @@ export const App: React.FC = () => {
         onOpenSettings={() => setSettingsOpen(true)}
         onEditProject={(proj) => setProjectModalState({ open: true, editing: proj })}
         onSendMessage={handleSendMessage}
+        onEditMessage={handleEditMessage}
         onStopStreaming={handleStopStreaming}
         onRegenerate={handleRegenerate}
       />

@@ -19,7 +19,7 @@ rules_version = '2';
 // 3. Strict Ownership Isolation:
 //    - Approved users can ONLY read/write their own subcollections
 //      (`users/{uid}/chats`, `users/{uid}/projects`, `users/{uid}/memories`,
-//      and `users/{uid}/private/ai_settings`).
+//      `users/{uid}/cowork_sessions`, and `users/{uid}/private/ai_settings`).
 //    - Even admins cannot read or write other family members' private chats,
 //      memories, or BYOK API keys.
 // 4. Key Separation & Server-Side Secret Isolation:
@@ -285,6 +285,18 @@ service cloud.firestore {
         data.updatedAt is int;
     }
 
+    function isValidCoworkSession(data) {
+      let allowed = ['goal', 'planSummary', 'steps', 'deliverables', 'createdAt', 'updatedAt'];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(['goal', 'steps', 'deliverables', 'createdAt', 'updatedAt']) &&
+        data.goal is string && data.goal.size() >= 1 && data.goal.size() <= 4000 &&
+        (!('planSummary' in data) || (data.planSummary is string && data.planSummary.size() <= 1000)) &&
+        data.steps is list && data.steps.size() <= 12 &&
+        data.deliverables is list && data.deliverables.size() <= 10 &&
+        data.createdAt is int && data.createdAt >= 0 &&
+        data.updatedAt is int && data.updatedAt >= 0;
+    }
+
     // -------------------------------------------------------------------------
     // Collection Rules
     // -------------------------------------------------------------------------
@@ -351,6 +363,15 @@ service cloud.firestore {
         allow read: if isOwner(userId) && isApproved();
         allow create: if isOwner(userId) && isApproved() && isValidMemory(request.resource.data);
         allow update: if isOwner(userId) && isApproved() && isValidMemory(request.resource.data) &&
+          areImmutableFieldsUnchanged(['createdAt']);
+        allow delete: if isOwner(userId) && isApproved();
+      }
+
+      // Saved Cowork Sessions — owner-only AND must be approved
+      match /cowork_sessions/{sessionId} {
+        allow read: if isOwner(userId) && isApproved();
+        allow create: if isOwner(userId) && isApproved() && isValidCoworkSession(request.resource.data);
+        allow update: if isOwner(userId) && isApproved() && isValidCoworkSession(request.resource.data) &&
           areImmutableFieldsUnchanged(['createdAt']);
         allow delete: if isOwner(userId) && isApproved();
       }

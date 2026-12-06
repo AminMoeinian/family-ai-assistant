@@ -167,3 +167,33 @@ export interface UserMemory {
   createdAt: number;
   updatedAt: number;
 }
+
+export interface SavedCoworkSession {
+  id: string;
+  goal: string;
+  planSummary: string;
+  steps: Array<{
+    id: string;
+    title: string;
+    deliverableType: 'none' | 'doc' | 'slides' | 'sheet' | 'html';
+    deliverableTitle?: string;
+    status: 'pending' | 'running' | 'done' | 'error';
+    outputSummary?: string;
+    error?: string;
+  }>;
+  deliverables: Array<{
+    id: string;
+    type: 'doc' | 'slides' | 'sheet' | 'html';
+    title: string;
+    content: string;
+    slides?: Array<{
+      title: string;
+      subtitle?: string;
+      bullets: string[];
+      notes?: string;
+    }>;
+    updatedAt: number;
+  }>;
+  createdAt: number;
+  updatedAt: number;
+}

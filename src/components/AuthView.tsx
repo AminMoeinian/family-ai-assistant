@@ -49,8 +49,19 @@ export const AuthView: React.FC = () => {
     try {
       await signInWithGoogle();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
-      setError(msg.replace(/^Firebase:\s*/i, ''));
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        setError(
+          'This domain is not authorized in Firebase yet. Admin: add "aminmoeinian.github.io" under Firebase Console → Authentication → Settings → Authorized domains.'
+        );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setError(
+          'Sign-in popup was closed. If you opened this link inside Telegram/Instagram, tap "Open in Safari/Chrome" or sign in with Email below.'
+        );
+      } else {
+        const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
+        setError(msg.replace(/^Firebase:\s*/i, ''));
+      }
     } finally {
       setLoading(false);
     }

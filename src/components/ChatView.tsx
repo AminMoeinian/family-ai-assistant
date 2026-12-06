@@ -22,6 +22,11 @@ import {
   Globe,
   Mic,
   MicOff,
+  Download,
+  Terminal,
+  Volume2,
+  VolumeX,
+  Pencil,
 } from 'lucide-react';
 import type {
   ChatAttachment,
@@ -59,6 +64,7 @@ interface ChatViewProps {
   onOpenSettings: () => void;
   onEditProject: (project: ProjectItem) => void;
   onSendMessage: (content: string, attachments?: ChatAttachment[]) => void;
+  onEditMessage?: (messageIndex: number, newContent: string) => void;
   onStopStreaming: () => void;
   onRegenerate: () => void;
 }
@@ -86,6 +92,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onOpenSettings,
   onEditProject,
   onSendMessage,
+  onEditMessage,
   onStopStreaming,
   onRegenerate,
 }) => {
@@ -100,6 +107,129 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const recognitionRef = useRef<any>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const [editingMsgIdx, setEditingMsgIdx] = useState<number | null>(null);
+  const [editingMsgText, setEditingMsgText] = useState('');
+  const slashItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const handleToggleSpeak = (id: string, text: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (speakingId === id) {
+      window.speechSynthesis.cancel();
+      setSpeakingId(null);
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const clean = text.replace(/```[\s\S]*?```/g, ' ').replace(/[#*_`>~-]/g, ' ').trim();
+    const utter = new SpeechSynthesisUtterance(clean.slice(0, 3000));
+    const hasPersian = /[\u0600-\u06FF]/.test(clean);
+    utter.lang = hasPersian ? 'fa-IR' : 'en-US';
+    utter.onend = () => setSpeakingId(null);
+    utter.onerror = () => setSpeakingId(null);
+    setSpeakingId(id);
+    window.speechSynthesis.speak(utter);
+  };
+
+  const slashCommands = [
+    {
+      cmd: '/cowork',
+      descEn: 'Switch to Cowork Studio (Docs, Slides, Sheets & Local Folders)',
+      descFa: 'ورود به استودیو Cowork (سند، اسلاید، اکسل و پوشه)',
+      action: 'cowork' as const,
+    },
+    {
+      cmd: '/compact',
+      descEn: 'Summarize this conversation into a compact brief to save tokens',
+      descFa: 'خلاصه‌سازی کل این گفتگو برای صرفه‌جویی در مصرف توکن',
+      promptEn:
+        'Please summarize our entire conversation so far into a crisp, structured brief (key facts, decisions, and open items) so we can continue cleanly with minimal tokens.',
+      promptFa:
+        'لطفاً کل این گفتگو تا این لحظه را در یک خلاصه دقیق و ساختاریافته (نکات کلیدی، تصمیم‌ها و موارد باقی‌مانده) جمع‌بندی کن تا با توکن کمتر ادامه دهیم.',
+    },
+    {
+      cmd: '/plan',
+      descEn: 'Create a step-by-step action plan for a goal',
+      descFa: 'ساخت برنامه قدم‌به‌قدم برای یک هدف',
+      promptEn: 'Create a clear, step-by-step action plan for: ',
+      promptFa: 'یک برنامه قدم‌به‌قدم و کاربردی بساز برای: ',
+    },
+    {
+      cmd: '/translate',
+      descEn: 'Natural Persian ↔ English translation',
+      descFa: 'ترجمه روان و طبیعی فارسی ↔ انگلیسی',
+      promptEn: 'Translate the following text naturally (preserve tone and nuance):\n\n',
+      promptFa: 'متن زیر را خیلی روان و طبیعی ترجمه کن (با حفظ لحن اصلی):\n\n',
+    },
+    {
+      cmd: '/summarize',
+      descEn: 'Summarize text or attached files into key bullets',
+      descFa: 'خلاصه‌سازی متن یا فایل پیوست به نکات کلیدی',
+      promptEn: 'Summarize the following into clear, concise bullet points with key takeaways:\n\n',
+      promptFa: 'متن یا فایل زیر را به صورت نکات کلیدی و خوانا خلاصه کن:\n\n',
+    },
+    {
+      cmd: '/email',
+      descEn: 'Draft a warm, polished email or message',
+      descFa: 'نوشتن ایمیل یا پیام رسمی و صمیمی',
+      promptEn: 'Draft a polite, clear, well-structured email about: ',
+      promptFa: 'یک ایمیل یا پیام محترمانه و حرفه‌ای بنویس درباره: ',
+    },
+    {
+      cmd: '/explain',
+      descEn: 'Explain a complex topic simply with an analogy',
+      descFa: 'توضیح ساده یک موضوع پیچیده با مثال',
+      promptEn: 'Explain this topic simply with an everyday analogy: ',
+      promptFa: 'این موضوع را به زبان خیلی ساده و با یک مثال روزمره توضیح بده: ',
+    },
+  ];
+
+  const matchingSlash =
+    !slashDismissed && input.startsWith('/') && !input.includes('\n') && input.length <= 20
+      ? slashCommands.filter((c) => c.cmd.startsWith(input.trim().toLowerCase()))
+      : [];
+
+  useEffect(() => {
+    setSlashIndex(0);
+    if (!input.startsWith('/')) setSlashDismissed(false);
+  }, [input]);
+
+  useEffect(() => {
+    slashItemRefs.current[slashIndex]?.scrollIntoView({ block: 'nearest' });
+  }, [slashIndex]);
+
+  const handleSelectSlash = (item: (typeof slashCommands)[number]) => {
+    if (item.action === 'cowork') {
+      setInput('');
+      onOpenCowork();
+      return;
+    }
+    if (item.cmd === '/compact') {
+      setInput('');
+      onSendMessage(lang === 'fa' ? item.promptFa! : item.promptEn!, []);
+      return;
+    }
+    setInput(lang === 'fa' ? item.promptFa! : item.promptEn!);
+    textareaRef.current?.focus();
+  };
+
+  const handleExportChatMarkdown = () => {
+    if (messages.length === 0) return;
+    const md = messages
+      .map(
+        (m) =>
+          `## ${m.role === 'user' ? 'User' : m.modelLabel || 'Hearth AI'}\n\n${m.content}\n`
+      )
+      .join('\n---\n\n');
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `hearth-chat-${new Date().toISOString().slice(0, 10)}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const handleToggleVoice = () => {
     const SpeechRec =
@@ -353,6 +483,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {messages.length > 0 && (
+            <button
+              type="button"
+              onClick={handleExportChatMarkdown}
+              className="p-2 rounded-xl text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+              title={lang === 'fa' ? 'دانلود گفتگو (Markdown)' : 'Export chat as Markdown'}
+            >
+              <Download className="w-4 h-4" />
+            </button>
+          )}
+
           {profile.memoryEnabled && (
             <button
               type="button"
@@ -496,13 +637,61 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               )}
                             </div>
                           )}
-                          {msg.content && (
-                            <div
-                              dir="auto"
-                              className="text-[0.95rem] leading-relaxed whitespace-pre-wrap break-words"
-                            >
-                              {msg.content}
+                          {editingMsgIdx === idx ? (
+                            <div className="space-y-2 min-w-[240px]">
+                              <textarea
+                                dir="auto"
+                                rows={3}
+                                value={editingMsgText}
+                                onChange={(e) => setEditingMsgText(e.target.value)}
+                                className="w-full px-3 py-2 rounded-xl border border-[var(--accent)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] focus:outline-none"
+                              />
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingMsgIdx(null)}
+                                  className="px-2.5 py-1 rounded-lg text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] cursor-pointer"
+                                >
+                                  {lang === 'fa' ? 'انصراف' : 'Cancel'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (editingMsgText.trim() && onEditMessage) {
+                                      onEditMessage(idx, editingMsgText.trim());
+                                    }
+                                    setEditingMsgIdx(null);
+                                  }}
+                                  className="px-3 py-1 rounded-lg bg-[var(--accent)] text-white text-xs font-medium cursor-pointer"
+                                >
+                                  {lang === 'fa' ? 'ارسال مجدد' : 'Save & Resend'}
+                                </button>
+                              </div>
                             </div>
+                          ) : (
+                            msg.content && (
+                              <div className="group/umsg relative">
+                                <div
+                                  dir="auto"
+                                  className="text-[0.95rem] leading-relaxed whitespace-pre-wrap break-words"
+                                >
+                                  {msg.content}
+                                </div>
+                                {onEditMessage && !isStreaming && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingMsgIdx(idx);
+                                      setEditingMsgText(msg.content);
+                                    }}
+                                    className="mt-1 opacity-0 group-hover/umsg:opacity-100 inline-flex items-center gap-1 text-[10px] text-[var(--text-secondary)] hover:text-[var(--accent)] transition-opacity cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    {lang === 'fa' ? 'ویرایش' : 'Edit'}
+                                  </button>
+                                )}
+                              </div>
+                            )
                           )}
                         </div>
                       ) : (
@@ -525,6 +714,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               <>
                                 <Copy className="w-3.5 h-3.5" />
                                 <span>{t('copy')}</span>
+                              </>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleToggleSpeak(msg.id, msg.content)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[11px] transition-colors cursor-pointer"
+                            title={lang === 'fa' ? 'خواندن صوتی پاسخ' : 'Read aloud'}
+                          >
+                            {speakingId === msg.id ? (
+                              <>
+                                <VolumeX className="w-3.5 h-3.5 text-[var(--accent)]" />
+                                <span className="text-[var(--accent)]">{t('stop')}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Volume2 className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">{lang === 'fa' ? 'بخوان' : 'Listen'}</span>
                               </>
                             )}
                           </button>
@@ -603,8 +811,40 @@ export const ChatView: React.FC<ChatViewProps> = ({
       <div className="shrink-0 px-3 sm:px-6 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)] to-transparent">
         <form
           onSubmit={handleSubmit}
-          className="max-w-3xl mx-auto rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-sm focus-within:border-[var(--accent)]/70 focus-within:ring-2 focus-within:ring-[var(--accent)]/15 transition-all p-2"
+          className="relative max-w-3xl mx-auto rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-sm focus-within:border-[var(--accent)]/70 focus-within:ring-2 focus-within:ring-[var(--accent)]/15 transition-all p-2"
         >
+          {/* Claude-Code Style Slash Command Palette */}
+          {matchingSlash.length > 0 && (
+            <div className="absolute bottom-full start-0 end-0 mb-2 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-xl p-1.5 z-30 max-h-64 overflow-y-auto">
+              <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)] flex items-center gap-1.5">
+                <Terminal className="w-3 h-3 text-[var(--accent)]" />
+                {lang === 'fa' ? 'دستورهای سریع (Slash Commands)' : 'Quick Slash Commands'}
+              </div>
+              {matchingSlash.map((item, idx) => (
+                <button
+                  key={item.cmd}
+                  ref={(el) => {
+                    slashItemRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  onMouseEnter={() => setSlashIndex(idx)}
+                  onClick={() => handleSelectSlash(item)}
+                  className={`w-full text-start flex items-center justify-between gap-3 px-3 py-2 rounded-xl transition-colors cursor-pointer ${
+                    idx === slashIndex
+                      ? 'bg-[var(--bg-elevated)] ring-1 ring-[var(--accent)]/35'
+                      : 'hover:bg-[var(--bg-elevated)]/60'
+                  }`}
+                >
+                  <span className="font-mono-code text-xs font-semibold text-[var(--accent)]">
+                    {item.cmd}
+                  </span>
+                  <span className="text-xs text-[var(--text-secondary)] truncate">
+                    {lang === 'fa' ? item.descFa : item.descEn}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
           {/* Attachment Previews */}
           {(pendingAttachments.length > 0 || attaching || attachError) && (
             <div className="px-2 pt-1 pb-2 space-y-1.5 border-b border-[var(--border-subtle)]/70 mb-1">
@@ -677,6 +917,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onChange={(e) => setInput(e.target.value)}
             onPaste={handlePaste}
             onKeyDown={(e) => {
+              if (matchingSlash.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setSlashIndex((i) => (i + 1) % matchingSlash.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setSlashIndex((i) => (i - 1 + matchingSlash.length) % matchingSlash.length);
+                  return;
+                }
+                if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                  e.preventDefault();
+                  handleSelectSlash(matchingSlash[slashIndex] || matchingSlash[0]);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setSlashDismissed(true);
+                  return;
+                }
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 handleSubmit();

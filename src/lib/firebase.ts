@@ -2,11 +2,13 @@ import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   createUserWithEmailAndPassword,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   type Auth,
@@ -39,6 +41,7 @@ import type {
   ModelOption,
   PersonalModelOption,
   ProjectItem,
+  SavedCoworkSession,
   SharedProviderKeys,
   SharedProvidersConfig,
   TokenUsage,
@@ -133,14 +136,39 @@ export function subscribeAuth(callback: (user: User | null) => void): () => void
     callback(null);
     return () => {};
   }
+  // Complete any pending mobile redirect sign-in seamlessly
+  getRedirectResult(auth)
+    .then((res) => {
+      if (res?.user) {
+        ensureUserProfileExists(res.user).catch(() => {});
+      }
+    })
+    .catch(() => {});
   return onAuthStateChanged(auth, callback);
 }
 
-export async function signInWithGoogle(): Promise<User> {
+export async function signInWithGoogle(): Promise<User | null> {
+  const a = requireAuth();
   const provider = new GoogleAuthProvider();
-  const cred = await signInWithPopup(requireAuth(), provider);
-  await ensureUserProfileExists(cred.user);
-  return cred.user;
+  provider.setCustomParameters({ prompt: 'select_account' });
+
+  // Try popup first (works on desktop AND modern iOS Safari / Android Chrome without cross-origin ITP cookie issues).
+  // Fall back to redirect only when the browser blocks popups or runs in a restricted WebView/PWA.
+  try {
+    const cred = await signInWithPopup(a, provider);
+    await ensureUserProfileExists(cred.user);
+    return cred.user;
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      await signInWithRedirect(a, provider);
+      return null;
+    }
+    throw err;
+  }
 }
 
 export async function signInWithEmail(email: string, password: string): Promise<User> {
@@ -822,4 +850,68 @@ export async function fetchFamilyUsageLogs(users: UserProfile[]): Promise<UsageL
     })
   );
   return all.sort((a, b) => b.createdAt - a.createdAt);
+}
+
+// =============================================================================
+// Saved Cowork Sessions (`users/{uid}/cowork_sessions` — owner-only sync!)
+// =============================================================================
+
+export function subscribeCoworkSessions(
+  uid: string,
+  callback: (sessions: SavedCoworkSession[]) => void
+): () => void {
+  const q = query(
+    collection(requireDb(), 'users', uid, 'cowork_sessions'),
+    orderBy('updatedAt', 'desc'),
+    limit(30)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      callback(
+        snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            goal: String(data.goal || ''),
+            planSummary: String(data.planSummary || ''),
+            steps: Array.isArray(data.steps) ? data.steps : [],
+            deliverables: Array.isArray(data.deliverables) ? data.deliverables : [],
+            createdAt: Number(data.createdAt || Date.now()),
+            updatedAt: Number(data.updatedAt || Date.now()),
+          };
+        })
+      );
+    },
+    () => callback([])
+  );
+}
+
+export async function saveCoworkSession(
+  uid: string,
+  session: Omit<SavedCoworkSession, 'id'> & { id?: string }
+): Promise<string> {
+  const firestore = requireDb();
+  const payload = {
+    goal: session.goal.slice(0, 4000),
+    planSummary: (session.planSummary || '').slice(0, 1000),
+    steps: session.steps.slice(0, 12),
+    deliverables: session.deliverables.slice(0, 10).map((d) => ({
+      ...d,
+      content: d.content.slice(0, 80000),
+    })),
+    createdAt: session.createdAt,
+    updatedAt: Date.now(),
+  };
+
+  if (session.id) {
+    await setDoc(doc(firestore, 'users', uid, 'cowork_sessions', session.id), payload);
+    return session.id;
+  }
+  const ref = await addDoc(collection(firestore, 'users', uid, 'cowork_sessions'), payload);
+  return ref.id;
+}
+
+export async function deleteCoworkSession(uid: string, sessionId: string): Promise<void> {
+  await deleteDoc(doc(requireDb(), 'users', uid, 'cowork_sessions', sessionId));
 }
