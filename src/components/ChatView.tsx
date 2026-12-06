@@ -184,6 +184,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
       promptFa: 'یک ایمیل یا پیام محترمانه و حرفه‌ای بنویس درباره: ',
     },
     {
+      cmd: '/graphify',
+      descEn: 'Build an interactive Knowledge Graph from text, PDFs, or code',
+      descFa: 'ساخت گراف دانش تعاملی (Graphify) از متن، PDF یا کد',
+      promptEn:
+        'Turn the following topic, document, or code into an interactive Knowledge Graph. First output a valid ```graphify JSON code block with this exact schema: {"title":"...","nodes":[{"id":"n1","label":"Short Name","group":"category","summary":"1-sentence detail"}],"edges":[{"from":"n1","to":"n2","label":"relation"}]} (8-16 key nodes, clear connections), followed by a crisp summary of the key hubs and insights:\n\n',
+      promptFa:
+        'موضوع، متن، فایل یا کد زیر را به یک گراف دانش تعاملی (Graphify) تبدیل کن. ابتدا یک بلوک کد با زبان ```graphify و ساختار دقیق JSON زیر خروجی بده:\n{"title":"عنوان","nodes":[{"id":"n1","label":"نام کوتاه","group":"دسته","summary":"توضیح کوتاه"}],"edges":[{"from":"n1","to":"n2","label":"رابطه"}]}\n(بین ۸ تا ۱۶ گره کلیدی و روابط مهم)، و بعد زیرش خلاصه نکات کلیدی را به فارسی بنویس:\n\n',
+    },
+    {
+      cmd: '/audit',
+      descEn: 'Cloudflare-style two-stage adversarial security & code audit',
+      descFa: 'ممیزی امنیتی دومرحله‌ای کد (روش Cloudflare Security Audit)',
+      promptEn:
+        'Run a Cloudflare-style Two-Stage Adversarial Security Audit on the code/architecture below.\nStage 1 (Discovery): Map trust boundaries, user inputs, auth checks, and list candidate vulnerabilities.\nStage 2 (Adversarial Verification): Try to DISPROVE every candidate from Stage 1 and classify each strictly as CONFIRMED (exact exploit trace + concrete fix), NEEDS VALIDATION (exact unresolved question), or REJECTED (false positive).\n\nCode / System to audit:\n\n',
+      promptFa:
+        'یک بررسی امنیتی دومرحله‌ای به سبک Cloudflare Security Audit روی کد یا معماری زیر انجام بده:\nمرحله ۱ (کشف): مرزهای اعتماد، ورودی‌های کاربر، احراز هویت و آسیب‌پذیری‌های احتمالی را استخراج کن.\nمرحله ۲ (راستی‌آزمایی نقادانه): سعی کن هر مورد مرحله ۱ را رد کنی و در نهایت هرکدام را دقیقاً در یکی از ۳ دسته «تاییدشده (با راه‌حل دقیق)»، «نیاز به بررسی بیشتر» یا «ردشده (خطای کاذب)» دسته‌بندی کن.\n\nکد یا سیستم مورد بررسی:\n\n',
+    },
+    {
       cmd: '/explain',
       descEn: 'Explain a complex topic simply with an analogy',
       descFa: 'توضیح ساده یک موضوع پیچیده با مثال',

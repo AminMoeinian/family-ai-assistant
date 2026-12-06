@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
 import { Check, Copy } from 'lucide-react';
+import { KnowledgeGraphCard, parseGraphifyJson } from './KnowledgeGraphCard';
 
 interface MarkdownRendererProps {
   content: string;
@@ -28,6 +29,9 @@ const CodeBlock: React.FC<{
   };
 
   const rawText = extractText(children).replace(/\n$/, '');
+  if (language.toLowerCase() === 'graphify' && parseGraphifyJson(rawText)) {
+    return <KnowledgeGraphCard rawJson={rawText} />;
+  }
   const lineCount = rawText ? rawText.split('\n').length : 0;
   const isLong = lineCount > 18;
 

@@ -37,19 +37,55 @@ const COLOR_SWATCHES = [
   '#57534e',
 ];
 
+const ISOLATED_MEMORY_TAG = '[ISOLATED_AGENT_MEMORY]';
+
+const AGENT_PRESETS = [
+  {
+    name: 'Code & Security Auditor',
+    color: '#2563eb',
+    description: 'Two-stage adversarial code review & security auditor (Cloudflare style)',
+    instructions:
+      'You are a rigorous senior software engineer and security auditor. Always verify trust boundaries, edge cases, and try to disprove candidate bugs before reporting them. Classify security findings as Confirmed, Needs Validation, or Rejected.',
+  },
+  {
+    name: 'Research & Graphify Analyst',
+    color: '#0f766e',
+    description: 'Turns papers, notes & PDFs into structured insights and interactive Knowledge Graphs',
+    instructions:
+      'You are an expert research analyst. Synthesize complex documents clearly and proactively use ```graphify JSON knowledge graphs (nodes + edges) whenever mapping relationships helps understanding.',
+  },
+  {
+    name: 'Persian ↔ English Writing Coach',
+    color: '#c25e3e',
+    description: 'Natural translation, polished emails, and tone refinement',
+    instructions:
+      'You are a warm bilingual Persian and English editor. Translate naturally without robotic phrasing, preserve nuance and cultural tone, and offer concise polished drafts.',
+  },
+  {
+    name: 'Family Planner & Study Tutor',
+    color: '#b45309',
+    description: 'Trips, healthy meals, schedules & patient step-by-step tutoring',
+    instructions:
+      'You are a warm, practical family planner and patient tutor. Give clear, realistic, well-organized plans and explain difficult concepts with everyday analogies.',
+  },
+];
+
 export const ProjectModal: React.FC<ProjectModalProps> = ({
   project,
   onClose,
   onSave,
   onDelete,
 }) => {
+  const rawInstr = project?.systemInstructions || '';
+  const initialIsolated = rawInstr.includes(ISOLATED_MEMORY_TAG);
+  const cleanedInitialInstr = rawInstr.replace(ISOLATED_MEMORY_TAG, '').trim();
+
   const [type, setType] = useState<'folder' | 'project'>(project?.type || 'project');
   const [name, setName] = useState(project?.name || '');
   const [description, setDescription] = useState(project?.description || '');
   const [color, setColor] = useState(project?.color || COLOR_SWATCHES[0]);
-  const [systemInstructions, setSystemInstructions] = useState(
-    project?.systemInstructions || ''
-  );
+  const [systemInstructions, setSystemInstructions] = useState(cleanedInitialInstr);
+  const [isolateMemory, setIsolateMemory] = useState(initialIsolated);
   const [contextFiles, setContextFiles] = useState<ContextFile[]>(
     project?.contextFiles || []
   );
@@ -93,13 +129,19 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
     setSaving(true);
     setError(null);
     try {
+      const finalInstructions =
+        type === 'project'
+          ? isolateMemory
+            ? `${ISOLATED_MEMORY_TAG}\n${systemInstructions.trim()}`.trim()
+            : systemInstructions.trim()
+          : '';
       await onSave({
         id: project?.id,
         name: name.trim(),
         description: description.trim(),
         color,
         type,
-        systemInstructions: type === 'project' ? systemInstructions : '',
+        systemInstructions: finalInstructions.slice(0, 8000),
         contextFiles: type === 'project' ? contextFiles : [],
       });
       onClose();
@@ -230,6 +272,59 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
 
           {type === 'project' && (
             <>
+              {/* MausBot-style 1-Click Custom Agent Presets */}
+              {!project && (
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                    Quick Agent Templates (Optional · 1-Click)
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {AGENT_PRESETS.map((preset) => (
+                      <button
+                        key={preset.name}
+                        type="button"
+                        onClick={() => {
+                          setName(preset.name);
+                          setDescription(preset.description);
+                          setColor(preset.color);
+                          setSystemInstructions(preset.instructions);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--accent)]/12 border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-primary)] cursor-pointer transition-colors"
+                      >
+                        + {preset.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* MausBot-style Isolated Memory Toggle */}
+              <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[var(--bg-elevated)]/80 border border-[var(--border-subtle)]">
+                <div>
+                  <div className="text-xs font-semibold text-[var(--text-primary)]">
+                    Isolated Agent Memory (Separate Context)
+                  </div>
+                  <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                    When ON, this project/agent uses ONLY its own instructions &amp; files without mixing with your general personal memories.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isolateMemory}
+                  onClick={() => setIsolateMemory((v) => !v)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors cursor-pointer ${
+                    isolateMemory ? 'bg-[var(--accent)]' : 'bg-stone-400/50'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform mt-0.5 ${
+                      isolateMemory ? 'translate-x-5.5' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              </div>
+
               <div>
                 <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">
                   Custom Instructions

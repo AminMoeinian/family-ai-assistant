@@ -328,7 +328,13 @@ function buildSystemPrompt(opts: {
     'You are Hearth AI, a warm, helpful, thoughtful, and family-friendly AI assistant. Give clear, accurate, well-structured answers using Markdown when helpful. Reply in the same language the user writes in (including fluent, natural Persian when asked in Persian).',
   ];
 
-  if (opts.includeMemories && opts.memories && opts.memories.length > 0) {
+  const rawProjectInstructions = opts.project?.systemInstructions || '';
+  const isIsolatedAgent = rawProjectInstructions.includes('[ISOLATED_AGENT_MEMORY]');
+  const cleanProjectInstructions = rawProjectInstructions
+    .replace('[ISOLATED_AGENT_MEMORY]', '')
+    .trim();
+
+  if (opts.includeMemories && !isIsolatedAgent && opts.memories && opts.memories.length > 0) {
     sections.push(
       '### Remembered Context About This User\nUse these saved preferences and facts naturally when relevant (do not awkwardly announce them unless asked):\n' +
         opts.memories
@@ -338,8 +344,8 @@ function buildSystemPrompt(opts: {
     );
   }
 
-  if (opts.project?.systemInstructions?.trim()) {
-    sections.push(`### Project Custom Instructions\n${opts.project.systemInstructions.trim()}`);
+  if (cleanProjectInstructions) {
+    sections.push(`### Project / Agent Custom Instructions\n${cleanProjectInstructions}`);
   }
 
   if (opts.project?.contextFiles && opts.project.contextFiles.length > 0) {

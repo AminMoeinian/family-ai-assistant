@@ -16,6 +16,7 @@ import {
   Check,
   Sparkles,
   BookOpen,
+  Network,
 } from 'lucide-react';
 import type { ChatThread, ContextFile, ModelOption, ProjectItem } from '../types';
 import { useI18n } from '../i18n';
@@ -56,8 +57,14 @@ export const ProjectWorkspaceView: React.FC<ProjectWorkspaceViewProps> = ({
   const { lang } = useI18n();
   const isFa = lang === 'fa';
 
+  const ISOLATED_TAG = '[ISOLATED_AGENT_MEMORY]';
+  const hasIsolatedTag = (project.systemInstructions || '').includes(ISOLATED_TAG);
+  const cleanStoredInstructions = (project.systemInstructions || '')
+    .replace(ISOLATED_TAG, '')
+    .trim();
+
   const [prompt, setPrompt] = useState('');
-  const [instructions, setInstructions] = useState(project.systemInstructions || '');
+  const [instructions, setInstructions] = useState(cleanStoredInstructions);
   const [savingInstr, setSavingInstr] = useState(false);
   const [savedInstr, setSavedInstr] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
@@ -67,19 +74,24 @@ export const ProjectWorkspaceView: React.FC<ProjectWorkspaceViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    setInstructions(project.systemInstructions || '');
+    setInstructions(
+      (project.systemInstructions || '').replace(ISOLATED_TAG, '').trim()
+    );
     setFileError(null);
     setSavedInstr(false);
   }, [project.id, project.systemInstructions]);
 
-  const instructionsDirty = instructions.trim() !== (project.systemInstructions || '').trim();
+  const instructionsDirty = instructions.trim() !== cleanStoredInstructions;
 
   const handleSaveInstructions = async () => {
     setSavingInstr(true);
     try {
+      const nextText = hasIsolatedTag
+        ? `${ISOLATED_TAG}\n${instructions.trim()}`.trim()
+        : instructions.trim();
       await onUpdateProject({
         ...project,
-        systemInstructions: instructions.trim().slice(0, 8000),
+        systemInstructions: nextText.slice(0, 8000),
       });
       setSavedInstr(true);
       setTimeout(() => setSavedInstr(false), 2000);
@@ -180,6 +192,21 @@ export const ProjectWorkspaceView: React.FC<ProjectWorkspaceViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() =>
+              onStartChatInProject(
+                isFa
+                  ? `بر اساس تمام دستورالعمل‌ها و فایل‌های مرجع پروژه «${project.name}»، یک گراف دانش تعاملی (Graphify) بساز. ابتدا یک بلوک کد \`\`\`graphify با ساختار JSON شامل {"title":"${project.name}","nodes":[{"id":"n1","label":"...","group":"...","summary":"..."}],"edges":[{"from":"n1","to":"n2","label":"..."}]} خروجی بده و زیر آن نقشه ارتباطات کلیدی پروژه را خلاصه کن.`
+                  : `Build an interactive Knowledge Graph (Graphify) mapping all concepts, instructions, and uploaded reference files in "${project.name}". Output a valid \`\`\`graphify JSON code block {"title":"${project.name}","nodes":[{"id":"n1","label":"...","group":"...","summary":"..."}],"edges":[{"from":"n1","to":"n2","label":"..."}]} followed by key insights.`
+              )
+            }
+            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+            title={isFa ? 'ساخت گراف دانش از این پروژه (Graphify)' : 'Build Knowledge Graph of this project'}
+          >
+            <Network className="w-3.5 h-3.5 text-[var(--accent)]" />
+            <span>Graphify</span>
+          </button>
           <ModelSelector
             models={models}
             selectedModelId={selectedModelId}
