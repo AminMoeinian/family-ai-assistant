@@ -15,6 +15,10 @@ import {
   Save,
   ExternalLink,
   Loader2,
+  Download,
+  Upload,
+  Copy,
+  Wand2,
 } from 'lucide-react';
 import type {
   MemoryCategory,
@@ -47,6 +51,79 @@ interface SettingsModalProps {
 
 const CATEGORIES: MemoryCategory[] = ['preference', 'fact', 'family', 'work', 'goal', 'other'];
 
+const MEMORY_EXPORT_PROMPT_EN = `Export everything you know and remember about me so I can import it into my new AI assistant.
+Include:
+- My communication & formatting preferences
+- My background, work, studies, and skills
+- My family, lifestyle, and recurring routines
+- My ongoing projects, interests, and goals
+
+Rules:
+- Output ONLY a clean bulleted list (one concise 1-sentence fact per line starting with "- ").
+- No intro, no outro, no markdown headings.`;
+
+const MEMORY_EXPORT_PROMPT_FA = `هر چیزی که درباره من می‌دانی و در حافظه‌ات ذخیره کرده‌ای را خلاصه کن تا به دستیار هوش مصنوعی جدیدم منتقل کنم.
+شامل این موارد باشد:
+- سبک پاسخ‌دهی و ترجیحات من
+- شغل، تحصیلات، مهارت‌ها و علایق من
+- اطلاعات خانواده، سبک زندگی و برنامه‌های تکرارشونده
+- پروژه‌ها و اهداف فعلی من
+
+قوانین:
+- فقط یک لیست بولت‌پوینت تمیز خروجی بده (در هر خط یک جمله کوتاه با "- " شروع شود).
+- هیچ مقدمه یا توضیح اضافه‌ای ننویس.`;
+
+function inferMemoryCategory(text: string): MemoryCategory {
+  const lower = text.toLowerCase();
+  if (/(prefer|like|style|tone|concise|bullet|persian|farsi|english|ترجیح|دوست دارم|لحن|خلاصه|فارسی)/.test(lower)) {
+    return 'preference';
+  }
+  if (/(work|job|engineer|study|student|university|project|code|developer|کار|شغل|دانشگاه|پروژه|برنامه|درس)/.test(lower)) {
+    return 'work';
+  }
+  if (/(family|wife|husband|girlfriend|boyfriend|mom|dad|sister|brother|child|خانواده|مادر|پدر|خواهر|برادر|همسر)/.test(lower)) {
+    return 'family';
+  }
+  if (/(goal|plan|want to|learning|target|هدف|برنامه دارم|یاد بگیرم|قصد دارم)/.test(lower)) {
+    return 'goal';
+  }
+  return 'fact';
+}
+
+function parseImportedMemories(
+  raw: string,
+  existing: UserMemory[]
+): Array<{ id: string; content: string; category: MemoryCategory; selected: boolean }> {
+  const existingSet = new Set(existing.map((m) => m.content.trim().toLowerCase()));
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) =>
+      l
+        .trim()
+        .replace(/^[-*•▪▸►]\s*/, '')
+        .replace(/^\d+[.)]\s*/, '')
+        .replace(/^["']|["']$/g, '')
+        .trim()
+    )
+    .filter((l) => l.length >= 6 && !l.startsWith('#') && !/^```/.test(l));
+
+  const seen = new Set<string>();
+  const out: Array<{ id: string; content: string; category: MemoryCategory; selected: boolean }> = [];
+  for (let i = 0; i < lines.length && out.length < 40; i++) {
+    const clean = lines[i].slice(0, 480);
+    const key = clean.toLowerCase();
+    if (seen.has(key) || existingSet.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: `imp-${i}`,
+      content: clean,
+      category: inferMemoryCategory(clean),
+      selected: true,
+    });
+  }
+  return out;
+}
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   profile,
   memories,
@@ -63,6 +140,62 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [editContent, setEditContent] = useState('');
   const [editCategory, setEditCategory] = useState<MemoryCategory>('fact');
   const [saving, setSaving] = useState(false);
+
+  // Import Memory from ChatGPT / Claude / Gemini wizard state
+  const [importOpen, setImportOpen] = useState(false);
+  const [promptLang, setPromptLang] = useState<'en' | 'fa'>(lang === 'fa' ? 'fa' : 'en');
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [importRaw, setImportRaw] = useState('');
+  const [importPreview, setImportPreview] = useState<
+    Array<{ id: string; content: string; category: MemoryCategory; selected: boolean }>
+  >([]);
+  const [importingBulk, setImportingBulk] = useState(false);
+  const [importToast, setImportToast] = useState<string | null>(null);
+
+  const handleCopyExportPrompt = async () => {
+    const text = promptLang === 'fa' ? MEMORY_EXPORT_PROMPT_FA : MEMORY_EXPORT_PROMPT_EN;
+    await navigator.clipboard.writeText(text);
+    setCopiedPrompt(true);
+    setTimeout(() => setCopiedPrompt(false), 1800);
+  };
+
+  const handleParseImport = (rawText: string) => {
+    setImportRaw(rawText);
+    setImportPreview(parseImportedMemories(rawText, memories));
+  };
+
+  const handleBulkImportMemories = async () => {
+    const chosen = importPreview.filter((x) => x.selected);
+    if (chosen.length === 0) return;
+    setImportingBulk(true);
+    try {
+      for (const item of chosen) {
+        await addUserMemory(profile.uid, item.content, item.category);
+      }
+      setImportToast(
+        lang === 'fa'
+          ? `${chosen.length} مورد با موفقیت به حافظه شما اضافه شد!`
+          : `Successfully imported ${chosen.length} memories!`
+      );
+      setImportRaw('');
+      setImportPreview([]);
+      setTimeout(() => setImportToast(null), 4000);
+    } finally {
+      setImportingBulk(false);
+    }
+  };
+
+  const handleExportMemories = () => {
+    if (memories.length === 0) return;
+    const content = memories.map((m) => `- [${m.category}] ${m.content}`).join('\n');
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `hearth-ai-memories-${new Date().toISOString().slice(0, 10)}.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   // Personal BYOK state
   const [personalKeys, setPersonalKeys] = useState<SharedProviderKeys>(userAiSettings.personalKeys);
@@ -296,6 +429,220 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </button>
               </div>
+
+              {/* Import from ChatGPT / Claude / Gemini Action Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setImportOpen((o) => !o)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 hover:bg-[var(--accent)]/15 text-[var(--accent)] text-xs font-semibold cursor-pointer"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  {lang === 'fa'
+                    ? 'انتقال حافظه از ChatGPT / Claude / Gemini'
+                    : 'Import Memory from ChatGPT / Claude / Gemini'}
+                </button>
+                {memories.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleExportMemories}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-elevated)] text-xs font-medium text-[var(--text-secondary)] cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {lang === 'fa' ? 'دانلود حافظه (.txt)' : 'Export (.txt)'}
+                  </button>
+                )}
+              </div>
+
+              {importToast && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+                  {importToast}
+                </div>
+              )}
+
+              {/* Guided Memory Migration Wizard */}
+              {importOpen && (
+                <div className="p-4 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--accent)]/35 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                        {lang === 'fa'
+                          ? 'راهنمای انتقال حافظه از هوش مصنوعی‌های دیگر (۲ قدم ساده)'
+                          : 'Migrate Your Memory from Another AI (2 Easy Steps)'}
+                      </h3>
+                      <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                        {lang === 'fa'
+                          ? 'پرامپت زیر را کپی کنید، در ChatGPT، Claude یا Gemini بفرستید و جوابش را در کادر پایین پیست کنید.'
+                          : 'Copy the prompt below, paste it into ChatGPT, Claude, or Gemini, then paste their reply here.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setImportOpen(false)}
+                      className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {/* Step 1: Ready-to-copy extraction prompt */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-[var(--accent)]">
+                        {lang === 'fa' ? 'قدم ۱: کپی پرامپت استخراج حافظه' : 'Step 1: Copy Extraction Prompt'}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <div className="inline-flex rounded-lg bg-[var(--bg-elevated)] p-0.5 border border-[var(--border-subtle)] text-[10px] font-semibold">
+                          <button
+                            type="button"
+                            onClick={() => setPromptLang('en')}
+                            className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                              promptLang === 'en'
+                                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                                : 'text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            EN
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPromptLang('fa')}
+                            className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                              promptLang === 'fa'
+                                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                                : 'text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            فارسی
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleCopyExportPrompt}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--accent)] text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          {copiedPrompt ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                          {copiedPrompt
+                            ? lang === 'fa'
+                              ? 'کپی شد!'
+                              : 'Copied!'
+                            : lang === 'fa'
+                              ? 'کپی پرامپت'
+                              : 'Copy Prompt'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <pre
+                      dir={promptLang === 'fa' ? 'rtl' : 'ltr'}
+                      className="p-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] whitespace-pre-wrap leading-relaxed max-h-36 overflow-y-auto"
+                    >
+                      {promptLang === 'fa' ? MEMORY_EXPORT_PROMPT_FA : MEMORY_EXPORT_PROMPT_EN}
+                    </pre>
+
+                    <div className="flex flex-wrap gap-1.5 text-[10px] text-[var(--text-secondary)]">
+                      <span className="px-2 py-0.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+                        ChatGPT: Settings → Personalization → Memory (or paste in a chat)
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+                        Claude / Gemini: Paste directly in a new chat
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Step 2: Paste output or upload .txt/.md */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-[var(--accent)]">
+                        {lang === 'fa'
+                          ? 'قدم ۲: خروجی را اینجا پیست کنید (یا فایل .txt آپلود کنید)'
+                          : 'Step 2: Paste the reply here (or upload .txt/.md)'}
+                      </span>
+                      <label className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-primary)] cursor-pointer">
+                        <Upload className="w-3 h-3" />
+                        {lang === 'fa' ? 'آپلود فایل' : 'Upload .txt'}
+                        <input
+                          type="file"
+                          accept=".txt,.md"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (f) handleParseImport(await f.text());
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+
+                    <textarea
+                      dir="auto"
+                      rows={4}
+                      value={importRaw}
+                      onChange={(e) => handleParseImport(e.target.value)}
+                      placeholder={
+                        lang === 'fa'
+                          ? '- من به پاسخ‌های خلاصه و فارسی علاقه دارم\n- مهندس نرم‌افزار هستم و با React کار می‌کنم…'
+                          : '- I prefer concise bullet-point answers\n- I work in product design and love coffee…'
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/25"
+                    />
+
+                    {/* Auto-parsed preview checklist */}
+                    {importPreview.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+                          <span>
+                            {lang === 'fa'
+                              ? `${importPreview.filter((x) => x.selected).length} مورد جدید شناسایی شد (موارد تکراری خودکار حذف شدند):`
+                              : `${importPreview.filter((x) => x.selected).length} new memories detected (duplicates auto-skipped):`}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={importingBulk}
+                            onClick={handleBulkImportMemories}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                          >
+                            {importingBulk ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Check className="w-3.5 h-3.5" />
+                            )}
+                            {lang === 'fa' ? 'افزودن همه به حافظه' : 'Import Selected'}
+                          </button>
+                        </div>
+
+                        <div className="max-h-44 overflow-y-auto space-y-1 pe-1">
+                          {importPreview.map((item) => (
+                            <label
+                              key={item.id}
+                              className="flex items-start gap-2 p-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={item.selected}
+                                onChange={() =>
+                                  setImportPreview((prev) =>
+                                    prev.map((x) =>
+                                      x.id === item.id ? { ...x, selected: !x.selected } : x
+                                    )
+                                  )
+                                }
+                                className="mt-0.5 accent-[var(--accent)]"
+                              />
+                              <span className="flex-1 text-[var(--text-primary)] leading-snug">
+                                <span className="inline-block text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)] me-1.5">
+                                  {item.category}
+                                </span>
+                                {item.content}
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Add Memory Form */}
               <form onSubmit={handleAddMemory} className="flex flex-col sm:flex-row gap-2">

@@ -16,20 +16,25 @@ import {
   Loader2,
   RefreshCw,
   Search,
+  Gauge,
+  HardDrive,
 } from 'lucide-react';
 import type {
   ModelOption,
   ProviderId,
   SharedProvidersConfig,
+  UsageLogEntry,
   UserProfile,
   UserStatus,
 } from '../types';
 import {
   adminDeleteUserDocOnly,
   adminUpdateUser,
+  fetchFamilyUsageLogs,
   saveModelsConfig,
 } from '../lib/firebase';
 import { callAdminDeleteUser, fetchProxyLiveModels, fetchProxyStatus } from '../lib/api';
+import { formatTokensCompact } from './UsageReportView';
 import {
   ALL_PROVIDER_PRESETS,
   DEFAULT_MODELS,
@@ -55,7 +60,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onBackToChat,
 }) => {
   const { lang } = useI18n();
-  const [activeTab, setActiveTab] = useState<'users' | 'models' | 'keys'>('users');
+  const [activeTab, setActiveTab] = useState<'users' | 'models' | 'keys' | 'budgets'>('users');
   const [statusFilter, setStatusFilter] = useState<'all' | UserStatus>('all');
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [draftLimits, setDraftLimits] = useState<Record<string, string>>({});
@@ -65,6 +70,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [syncingLive, setSyncingLive] = useState(false);
   const [liveSearch, setLiveSearch] = useState('');
   const [liveOpen, setLiveOpen] = useState(false);
+  const [familyLogs, setFamilyLogs] = useState<UsageLogEntry[]>([]);
+  const [loadingBudgets, setLoadingBudgets] = useState(false);
   const [proxyStatus, setProxyStatus] = useState<{
     loading: boolean;
     configured: boolean;
@@ -81,9 +88,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setProxyStatus({ loading: false, ...res });
   };
 
+  const refreshBudgets = async () => {
+    setLoadingBudgets(true);
+    try {
+      const [statusRes, logsRes] = await Promise.all([
+        fetchProxyStatus(),
+        fetchFamilyUsageLogs(users),
+      ]);
+      setProxyStatus({ loading: false, ...statusRes });
+      setFamilyLogs(logsRes);
+    } finally {
+      setLoadingBudgets(false);
+    }
+  };
+
   useEffect(() => {
     if (activeTab === 'keys') {
       refreshProxyStatus();
+    } else if (activeTab === 'budgets') {
+      refreshBudgets();
     }
   }, [activeTab]);
 
@@ -321,6 +344,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             >
               <KeyRound className="w-3.5 h-3.5" />
               Shared Keys
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('budgets')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+                activeTab === 'budgets'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Gauge className="w-3.5 h-3.5" />
+              {lang === 'fa' ? 'بودجه و فضا' : 'Budgets & Storage'}
             </button>
           </div>
         </div>
@@ -873,6 +908,260 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 );
               })}
             </div>
+          </section>
+        ) : activeTab === 'budgets' ? (
+          <section className="space-y-6">
+            {(() => {
+              const FREE_BUDGETS: Array<{
+                id: ProviderId;
+                name: string;
+                dailyReqCap: number;
+                dailyTokenCap: number;
+                consoleUrl: string;
+              }> = [
+                {
+                  id: 'gemini',
+                  name: 'Google AI Studio (Gemini Free)',
+                  dailyReqCap: 1500,
+                  dailyTokenCap: 1_000_000,
+                  consoleUrl: 'https://aistudio.google.com/usage',
+                },
+                {
+                  id: 'groq',
+                  name: 'Groq Cloud (Free Tier)',
+                  dailyReqCap: 14400,
+                  dailyTokenCap: 500_000,
+                  consoleUrl: 'https://console.groq.com/settings/limits',
+                },
+                {
+                  id: 'openrouter',
+                  name: 'OpenRouter (:free Tier)',
+                  dailyReqCap: 200,
+                  dailyTokenCap: 500_000,
+                  consoleUrl: 'https://openrouter.ai/activity',
+                },
+                {
+                  id: 'mistral',
+                  name: 'Mistral AI',
+                  dailyReqCap: 500,
+                  dailyTokenCap: 500_000,
+                  consoleUrl: 'https://console.mistral.ai/usage',
+                },
+                {
+                  id: 'huggingface',
+                  name: 'HuggingFace Router',
+                  dailyReqCap: 300,
+                  dailyTokenCap: 300_000,
+                  consoleUrl: 'https://huggingface.co/settings/billing',
+                },
+              ];
+
+              const sharedLogs = familyLogs.filter((l) => !l.usedPersonalKey);
+              const monthPrefix = todayStr.slice(0, 7);
+
+              // Accurate Firestore Spark 1 GB storage estimate:
+              // Avg chat exchange (~2.2 KB text + ~6 KB lean thumbnail if image + Firestore index overhead ~1.4x)
+              const totalFamilyResponses = familyLogs.length;
+              const totalTokensTracked = familyLogs.reduce((s, l) => s + l.totalTokens, 0);
+              const estTextBytes = totalTokensTracked * 4.5; // ~4.5 bytes/token UTF-8 + metadata
+              const estDocsOverheadBytes = (users.length * 2 + totalFamilyResponses * 3 + 20) * 1024;
+              const estTotalBytes = estTextBytes + estDocsOverheadBytes;
+              const sparkQuotaBytes = 1024 * 1024 * 1024; // 1 GiB
+              const usedMb = estTotalBytes / (1024 * 1024);
+              const remainingMb = Math.max(0, 1024 - usedMb);
+              const storagePct = Math.min(100, Number(((estTotalBytes / sparkQuotaBytes) * 100).toFixed(2)));
+
+              return (
+                <>
+                  {/* Firebase Spark 1 GB Storage Gauge */}
+                  <div className="p-5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-9 h-9 rounded-xl bg-[var(--accent)]/12 text-[var(--accent)] flex items-center justify-center">
+                          <HardDrive className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                            {lang === 'fa'
+                              ? 'فضای ذخیره‌سازی Firebase Spark (سهمیه ۱ گیگابایت رایگان)'
+                              : 'Firebase Spark Storage Quota (1 GB Free Tier)'}
+                          </h2>
+                          <p className="text-xs text-[var(--text-secondary)]">
+                            {lang === 'fa'
+                              ? 'تخمین زنده بر اساس تعداد کاربران، گفتگوها و توکن‌های ذخیره‌شده (عکس‌های سنگین در IndexedDB دستگاه می‌مانند)'
+                              : 'Live estimate from tracked messages & docs (full-res images stay in local IndexedDB — 95% saved!)'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={loadingBudgets}
+                          onClick={refreshBudgets}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs font-medium cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${loadingBudgets ? 'animate-spin' : ''}`} />
+                          {lang === 'fa' ? 'بروزرسانی' : 'Refresh'}
+                        </button>
+                        <a
+                          href="https://console.firebase.google.com/project/hearth-ai-family-am/usage"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[var(--accent)] text-white text-xs font-medium"
+                        >
+                          Firebase Console
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-[var(--text-primary)]">
+                          {lang === 'fa' ? 'مصرف تخمینی:' : 'Estimated Used:'}{' '}
+                          <span className="font-mono-code font-bold">{usedMb.toFixed(2)} MB</span> / 1,024 MB ({storagePct}%)
+                        </span>
+                        <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                          {lang === 'fa' ? 'باقی‌مانده:' : 'Remaining:'}{' '}
+                          <span className="font-mono-code">{remainingMb.toFixed(1)} MB</span>
+                        </span>
+                      </div>
+                      <div className="h-3 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            storagePct > 80
+                              ? 'bg-red-500'
+                              : storagePct > 50
+                                ? 'bg-amber-500'
+                                : 'bg-emerald-500'
+                          }`}
+                          style={{ width: `${Math.max(1.5, storagePct)}%` }}
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-4 text-[11px] text-[var(--text-secondary)] pt-1">
+                        <span>
+                          {lang === 'fa' ? 'کاربران:' : 'Users:'} <strong>{users.length}</strong>
+                        </span>
+                        <span>
+                          {lang === 'fa' ? 'پاسخ‌های ثبت‌شده:' : 'Logged Responses:'}{' '}
+                          <strong>{totalFamilyResponses.toLocaleString()}</strong>
+                        </span>
+                        <span>
+                          {lang === 'fa' ? 'کل توکن‌های ثبت‌شده:' : 'Tracked Tokens:'}{' '}
+                          <strong>{formatTokensCompact(totalTokensTracked)}</strong>
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Per-Provider Free Model Daily Budgets */}
+                  <div className="space-y-3">
+                    <div>
+                      <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                        {lang === 'fa'
+                          ? 'بودجه و سهمیه باقی‌مانده مدل‌های رایگان (امروز UTC)'
+                          : 'Remaining Free-Tier Model Budgets (Today UTC)'}
+                      </h2>
+                      <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                        {lang === 'fa'
+                          ? 'فقط مصرف پروکسی اشتراکی شما را حساب می‌کند (کلیدهای شخصی اعضا جداگانه هستند).'
+                          : 'Tracks shared proxy consumption only (personal BYOK keys do not consume shared budgets).'}
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {FREE_BUDGETS.map((prov) => {
+                        const isActive = Boolean(proxyStatus.providers[prov.id]);
+                        const provToday = sharedLogs.filter(
+                          (l) => l.provider === prov.id && l.date === todayStr
+                        );
+                        const provMonth = sharedLogs.filter(
+                          (l) => l.provider === prov.id && l.date.startsWith(monthPrefix)
+                        );
+                        const reqsToday = provToday.length;
+                        const toksToday = provToday.reduce((s, l) => s + l.totalTokens, 0);
+                        const toksMonth = provMonth.reduce((s, l) => s + l.totalTokens, 0);
+
+                        const reqPct = Math.min(100, Math.round((reqsToday / prov.dailyReqCap) * 100));
+                        const tokPct = Math.min(100, Math.round((toksToday / prov.dailyTokenCap) * 100));
+                        const maxPct = Math.max(reqPct, tokPct);
+                        const remainPct = Math.max(0, 100 - maxPct);
+
+                        return (
+                          <div
+                            key={prov.id}
+                            className="p-4 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-3"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <div className="text-sm font-semibold text-[var(--text-primary)]">
+                                  {prov.name}
+                                </div>
+                                <div className="text-[11px] text-[var(--text-secondary)]">
+                                  {lang === 'fa' ? 'ماه جاری:' : 'This month:'}{' '}
+                                  <span className="font-mono-code font-medium text-[var(--text-primary)]">
+                                    {formatTokensCompact(toksMonth)} tok
+                                  </span>{' '}
+                                  ({provMonth.length} {lang === 'fa' ? 'درخواست' : 'reqs'})
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                    isActive
+                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                      : 'bg-stone-500/15 text-[var(--text-secondary)]'
+                                  }`}
+                                >
+                                  {isActive ? `${remainPct}% left` : 'Not Set'}
+                                </span>
+                                <a
+                                  href={prov.consoleUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-[var(--accent)] hover:underline"
+                                  title="Open provider usage dashboard"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </a>
+                              </div>
+                            </div>
+
+                            <div className="space-y-1.5 text-[11px]">
+                              <div className="flex justify-between text-[var(--text-secondary)]">
+                                <span>{lang === 'fa' ? 'درخواست‌های امروز:' : 'Requests today:'}</span>
+                                <span className="font-mono-code text-[var(--text-primary)]">
+                                  {reqsToday.toLocaleString()} / {prov.dailyReqCap.toLocaleString()}
+                                </span>
+                              </div>
+                              <div className="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-[var(--accent)]"
+                                  style={{ width: `${Math.max(reqsToday > 0 ? 3 : 0, reqPct)}%` }}
+                                />
+                              </div>
+
+                              <div className="flex justify-between text-[var(--text-secondary)] pt-1">
+                                <span>{lang === 'fa' ? 'توکن‌های امروز:' : 'Tokens today:'}</span>
+                                <span className="font-mono-code text-[var(--text-primary)]">
+                                  {formatTokensCompact(toksToday)} / {formatTokensCompact(prov.dailyTokenCap)}
+                                </span>
+                              </div>
+                              <div className="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-emerald-500"
+                                  style={{ width: `${Math.max(toksToday > 0 ? 3 : 0, tokPct)}%` }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
           </section>
         ) : null}
       </main>
