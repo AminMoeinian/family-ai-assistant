@@ -173,21 +173,21 @@ export const UsageReportView: React.FC<UsageReportViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <header className="sticky top-0 z-20 bg-[var(--bg-surface)]/90 backdrop-blur border-b border-[var(--border-subtle)]">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+    <div className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--text-primary)] pb-safe">
+      <header className="sticky top-0 z-20 pt-safe bg-[var(--bg-surface)]/92 backdrop-blur-md border-b border-[var(--border-subtle)]">
+        <div className="max-w-5xl mx-auto px-3.5 sm:px-6 py-2.5 sm:py-0 sm:h-16 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={onBack}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] text-xs font-medium cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] active:scale-95 text-xs font-medium cursor-pointer shrink-0"
             >
               <ArrowLeft className="w-4 h-4" />
               {isFa ? 'بازگشت' : 'Back'}
             </button>
-            <div className="flex items-center gap-2">
-              <BarChart3 className="w-5 h-5 text-[var(--accent)]" />
-              <h1 className="text-base font-semibold">
+            <div className="flex items-center gap-2 min-w-0">
+              <BarChart3 className="w-4.5 h-4.5 sm:w-5 sm:h-5 text-[var(--accent)] shrink-0" />
+              <h1 className="text-sm sm:text-base font-semibold truncate">
                 {isFa ? 'گزارش دقیق مصرف توکن' : 'Token Usage Report'}
               </h1>
             </div>

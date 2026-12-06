@@ -140,10 +140,14 @@ export const App: React.FC = () => {
     return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
   });
 
-  // Apply dark mode class
+  // Apply dark mode class + keep mobile PWA status bar theme-color seamlessly matched
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
     localStorage.setItem('hearth-theme', darkMode ? 'dark' : 'light');
+    const meta = document.getElementById('meta-theme-color');
+    if (meta) {
+      meta.setAttribute('content', darkMode ? '#161618' : '#faf9f6');
+    }
   }, [darkMode]);
 
   // Listen for browser Back/Forward hash route changes (#/, #/chat/:id, #/project/:id, #/usage, #/admin)
@@ -600,7 +604,7 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="h-screen flex overflow-hidden bg-[var(--bg-canvas)]">
+    <div className="h-[100dvh] flex overflow-hidden bg-[var(--bg-canvas)]">
       <Sidebar
         profile={profile}
         chats={chats}
@@ -609,6 +613,8 @@ export const App: React.FC = () => {
         activeChatId={activeChatId}
         activeProjectId={activeProjectId}
         pendingCount={pendingUsersCount}
+        darkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode((d) => !d)}
         mobileOpen={mobileSidebarOpen}
         onCloseMobile={() => setMobileSidebarOpen(false)}
         onNewChat={(projId = null) => {
@@ -648,6 +654,7 @@ export const App: React.FC = () => {
         onCreateProject={() => setProjectModalState({ open: true, editing: null })}
         onEditProject={(proj) => setProjectModalState({ open: true, editing: proj })}
         onGoHome={goHome}
+        onOpenCowork={() => navigateTo('cowork')}
         onOpenGuide={() => navigateTo('guide')}
         onOpenUsage={() => navigateTo('usage')}
         onOpenSettings={() => openSettingsTab('memory')}
@@ -713,6 +720,7 @@ export const App: React.FC = () => {
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
           onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          onNewChat={goHome}
           onOpenGuide={() => navigateTo('guide')}
           onOpenSettings={() => openSettingsTab('memory')}
           onEditProject={(proj) => setProjectModalState({ open: true, editing: proj })}

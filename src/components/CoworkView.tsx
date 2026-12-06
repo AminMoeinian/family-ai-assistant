@@ -180,6 +180,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
   const [savedSessions, setSavedSessions] = useState<SavedCoworkSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [mobilePane, setMobilePane] = useState<'plan' | 'studio'>('plan');
 
   useEffect(() => {
     return subscribeCoworkSessions(profile.uid, setSavedSessions);
@@ -195,6 +196,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
     setSlideIdx(0);
     setArtifactViewMode('preview');
     setHistoryOpen(false);
+    if (s.deliverables.length > 0) setMobilePane('studio');
   };
 
   const handleNewSession = () => {
@@ -472,9 +474,10 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
   };
 
   return (
-    <div className="h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden">
+    <div className="h-[100dvh] flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden">
       {/* Top Bar */}
-      <header className="h-14 shrink-0 px-3 sm:px-5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 backdrop-blur flex items-center justify-between gap-2 z-20">
+      <header className="shrink-0 pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 backdrop-blur-md z-20">
+        <div className="h-14 px-2.5 sm:px-5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
@@ -490,8 +493,17 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
             </span>
           </button>
 
-          {/* Chat / Cowork Mode Switcher */}
-          <div className="inline-flex items-center rounded-xl bg-[var(--bg-elevated)] p-0.5 border border-[var(--border-subtle)] text-xs font-semibold">
+          {/* Mobile Compact Back-to-Chat Pill */}
+          <button
+            type="button"
+            onClick={onSwitchToChat}
+            className="sm:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] active:scale-95 shrink-0 cursor-pointer"
+          >
+            {isFa ? 'چت' : 'Chat'}
+          </button>
+
+          {/* Desktop Chat / Cowork Mode Switcher */}
+          <div className="hidden sm:inline-flex items-center rounded-xl bg-[var(--bg-elevated)] p-0.5 border border-[var(--border-subtle)] text-xs font-semibold shrink-0">
             <button
               type="button"
               onClick={onSwitchToChat}
@@ -508,11 +520,13 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
             </button>
           </div>
 
-          <ModelSelector
-            models={models}
-            selectedModelId={selectedModelId}
-            onSelect={onSelectModel}
-          />
+          <div className="min-w-0 flex-1 sm:flex-initial">
+            <ModelSelector
+              models={models}
+              selectedModelId={selectedModelId}
+              onSelect={onSelectModel}
+            />
+          </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -543,11 +557,11 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
             <span className="hidden md:inline">{isFa ? 'جدید' : 'New'}</span>
           </button>
 
-          {/* Web Search Toggle */}
+          {/* Web Search Toggle (sm+ in header; accessible inside Goal pane on mobile) */}
           <button
             type="button"
             onClick={() => setEnableWebSearch((w) => !w)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
               enableWebSearch
                 ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-400'
                 : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
@@ -555,7 +569,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
             title={isFa ? 'جستجوی زنده وب (روی مدل‌های جمنای)' : 'Live Web Search Grounding'}
           >
             <Globe className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{isFa ? 'جستجوی وب' : 'Web Search'}</span>
+            <span>{isFa ? 'جستجوی وب' : 'Web Search'}</span>
           </button>
 
           {/* Thinking Effort */}
@@ -582,7 +596,36 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
             ))}
           </div>
         </div>
+        </div>
       </header>
+
+      {/* Mobile Pane Switcher (Plan & Files | Studio Output) */}
+      <div className="lg:hidden shrink-0 px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setMobilePane('plan')}
+          className={`flex-1 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+            mobilePane === 'plan'
+              ? 'bg-[var(--accent)] text-white shadow-2xs'
+              : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+          }`}
+        >
+          {isFa ? 'هدف و مراحل کار' : 'Goal & Plan'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobilePane('studio')}
+          className={`flex-1 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+            mobilePane === 'studio'
+              ? 'bg-[var(--accent)] text-white shadow-2xs'
+              : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+          }`}
+        >
+          {isFa
+            ? `خروجی‌ها (${deliverables.length})`
+            : `Studio Output (${deliverables.length})`}
+        </button>
+      </div>
 
       {toast && (
         <div className="fixed bottom-5 end-5 z-50 px-4 py-2.5 rounded-xl bg-[var(--accent)] text-white text-xs font-medium shadow-lg">
@@ -593,8 +636,12 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
       {/* Split Workspace: Left = Goal + Files + Agentic Checklist | Right = Deliverables Studio */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
         {/* Left Execution Pane */}
-        <div className="w-full lg:w-[420px] xl:w-[460px] shrink-0 border-b lg:border-b-0 lg:border-e border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/50 flex flex-col min-h-0 max-h-[52vh] lg:max-h-none">
-          <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        <div
+          className={`${
+            mobilePane === 'plan' ? 'flex' : 'hidden lg:flex'
+          } flex-1 lg:flex-initial w-full lg:w-[420px] xl:w-[460px] shrink-0 lg:border-e border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/50 flex-col min-h-0`}
+        >
+          <div className="flex-1 overflow-y-auto scroll-touch p-3.5 sm:p-4 space-y-4 pb-safe">
             {/* Saved Cowork History List */}
             {historyOpen && (
               <div className="p-3.5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--accent)]/35 space-y-2.5 shadow-xs">
@@ -872,7 +919,11 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
         </div>
 
         {/* Right Pane: Deliverables Studio (Docs / Slides / Sheets / Interactive HTML) */}
-        <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[var(--bg-canvas)]">
+        <div
+          className={`${
+            mobilePane === 'studio' ? 'flex' : 'hidden lg:flex'
+          } flex-1 flex-col min-w-0 min-h-0 bg-[var(--bg-canvas)]`}
+        >
           {/* Deliverable Tabs & Export Bar */}
           {deliverables.length > 0 && activeDeliverable ? (
             <>

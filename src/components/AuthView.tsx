@@ -68,7 +68,7 @@ export const AuthView: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4 sm:p-6 bg-[var(--bg-canvas)]">
+    <div className="min-h-[100dvh] pt-safe pb-safe flex items-center justify-center p-4 sm:p-6 bg-[var(--bg-canvas)]">
       <div className="w-full max-w-md">
         {/* Brand Header */}
         <div className="text-center mb-8">

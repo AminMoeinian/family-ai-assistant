@@ -150,7 +150,8 @@ export const ProjectWorkspaceView: React.FC<ProjectWorkspaceViewProps> = ({
   return (
     <div className="flex-1 flex flex-col h-full min-w-0 bg-[var(--bg-canvas)] overflow-hidden">
       {/* Top Bar */}
-      <header className="h-14 shrink-0 px-3 sm:px-6 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 backdrop-blur flex items-center justify-between gap-3">
+      <header className="shrink-0 pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/92 backdrop-blur-md">
+        <div className="h-14 px-3 sm:px-6 flex items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
@@ -193,10 +194,11 @@ export const ProjectWorkspaceView: React.FC<ProjectWorkspaceViewProps> = ({
             <span className="hidden sm:inline">{isFa ? 'تنظیمات' : 'Settings'}</span>
           </button>
         </div>
+        </div>
       </header>
 
       {/* Main Scrollable Project Workspace */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 sm:py-8">
+      <div className="flex-1 overflow-y-auto scroll-touch px-3.5 sm:px-8 py-5 sm:py-8 pb-safe">
         <div className="max-w-5xl mx-auto space-y-6">
           {/* Hero + New Chat Composer inside this Project */}
           <div className="space-y-3">

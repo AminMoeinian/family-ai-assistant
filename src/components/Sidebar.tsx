@@ -18,8 +18,13 @@ import {
   X,
   BarChart3,
   BookOpen,
+  Briefcase,
   Check,
   GripVertical,
+  Languages,
+  Moon,
+  MoreVertical,
+  Sun,
 } from 'lucide-react';
 import type { ChatThread, ProjectItem, UsageLogEntry, UserProfile } from '../types';
 import { useI18n } from '../i18n';
@@ -33,6 +38,8 @@ interface SidebarProps {
   activeChatId: string | null;
   activeProjectId: string | null;
   pendingCount?: number;
+  darkMode: boolean;
+  onToggleDarkMode: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onNewChat: (projectId?: string | null) => void;
@@ -43,6 +50,7 @@ interface SidebarProps {
   onCreateProject: () => void;
   onEditProject: (project: ProjectItem) => void;
   onGoHome: () => void;
+  onOpenCowork: () => void;
   onOpenGuide: () => void;
   onOpenUsage: () => void;
   onOpenSettings: () => void;
@@ -58,6 +66,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeChatId,
   activeProjectId,
   pendingCount = 0,
+  darkMode,
+  onToggleDarkMode,
   mobileOpen,
   onCloseMobile,
   onNewChat,
@@ -68,13 +78,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCreateProject,
   onEditProject,
   onGoHome,
+  onOpenCowork,
   onOpenGuide,
   onOpenUsage,
   onOpenSettings,
   onOpenAdmin,
   onSignOut,
 }) => {
-  const { lang, t } = useI18n();
+  const { lang, toggleLang, t } = useI18n();
   const isFa = lang === 'fa';
   const [search, setSearch] = useState('');
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
@@ -211,48 +222,60 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
 
         {!isRenaming && (
-          <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
-            {projects.length > 0 && (
+          <>
+            {/* Mobile Always-Accessible Menu Trigger (touch screens have no hover!) */}
+            <button
+              type="button"
+              onClick={(e) => openChatContextMenu(e, chat)}
+              className="lg:hidden p-1.5 rounded-lg text-[var(--text-secondary)] active:bg-[var(--bg-elevated)] cursor-pointer shrink-0"
+              aria-label="Chat actions"
+            >
+              <MoreVertical className="w-3.5 h-3.5" />
+            </button>
+
+            <div className="hidden lg:group-hover:flex items-center gap-0.5 shrink-0">
+              {projects.length > 0 && (
+                <button
+                  type="button"
+                  onClick={(e) => openChatContextMenu(e, chat)}
+                  className="p-1 rounded-md hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
+                  title={isFa ? 'انتقال به پوشه / پروژه' : 'Move to folder / project'}
+                >
+                  <FolderInput className="w-3 h-3" />
+                </button>
+              )}
               <button
                 type="button"
-                onClick={(e) => openChatContextMenu(e, chat)}
-                className="p-1 rounded-md hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
-                title={isFa ? 'انتقال به پوشه / پروژه' : 'Move to folder / project'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRenamingId(chat.id);
+                  setRenameText(chat.title);
+                }}
+                className="p-1 rounded-md hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
+                title={isFa ? 'تغییر نام' : 'Rename'}
               >
-                <FolderInput className="w-3 h-3" />
+                <Pencil className="w-3 h-3" />
               </button>
-            )}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setRenamingId(chat.id);
-                setRenameText(chat.title);
-              }}
-              className="p-1 rounded-md hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
-              title={isFa ? 'تغییر نام' : 'Rename'}
-            >
-              <Pencil className="w-3 h-3" />
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onDeleteChat(chat.id);
-              }}
-              className="p-1 rounded-md hover:bg-[var(--bg-elevated)] hover:text-red-500 text-[var(--text-secondary)] cursor-pointer"
-              title={isFa ? 'حذف گفتگو' : 'Delete chat'}
-            >
-              <Trash2 className="w-3 h-3" />
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDeleteChat(chat.id);
+                }}
+                className="p-1 rounded-md hover:bg-[var(--bg-elevated)] hover:text-red-500 text-[var(--text-secondary)] cursor-pointer"
+                title={isFa ? 'حذف گفتگو' : 'Delete chat'}
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+          </>
         )}
       </div>
     );
   };
 
   const sidebarContent = (
-    <aside className="flex flex-col h-full w-72 bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)] select-none">
+    <aside className="flex flex-col h-full w-[84vw] max-w-[320px] lg:w-72 bg-[var(--bg-sidebar)] border-e border-[var(--border-subtle)] select-none pt-safe pb-safe">
       {/* Top Brand & New Chat */}
       <div className="p-3.5 space-y-3">
         <div className="flex items-center justify-between px-1">
@@ -546,8 +569,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* Bottom Footer: Guide, Token Meter, Quota, Admin, Settings, Profile */}
+      {/* Bottom Footer: Mobile Quick Controls, Guide, Token Meter, Quota, Admin, Settings, Profile */}
       <div className="p-3 border-t border-[var(--border-subtle)] space-y-2">
+        {/* Mobile Quick Controls Bar (Cowork, Language, Dark/Light) */}
+        <div className="grid grid-cols-3 gap-1.5 lg:hidden">
+          <button
+            type="button"
+            onClick={() => {
+              onOpenCowork();
+              onCloseMobile();
+            }}
+            className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl bg-[var(--bg-surface)] active:scale-95 border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-primary)] transition-transform cursor-pointer"
+          >
+            <Briefcase className="w-3.5 h-3.5 text-[var(--accent)]" />
+            <span>Cowork</span>
+          </button>
+          <button
+            type="button"
+            onClick={toggleLang}
+            className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl bg-[var(--bg-surface)] active:scale-95 border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-primary)] transition-transform cursor-pointer"
+          >
+            <Languages className="w-3.5 h-3.5 text-[var(--accent)]" />
+            <span>{isFa ? 'English' : 'فارسی'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleDarkMode}
+            className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl bg-[var(--bg-surface)] active:scale-95 border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-primary)] transition-transform cursor-pointer"
+          >
+            {darkMode ? (
+              <Sun className="w-3.5 h-3.5 text-amber-400" />
+            ) : (
+              <Moon className="w-3.5 h-3.5 text-[var(--accent)]" />
+            )}
+            <span>{darkMode ? (isFa ? 'روشن' : 'Light') : isFa ? 'تیره' : 'Dark'}</span>
+          </button>
+        </div>
+
         {/* Bilingual Guide & Help Shortcut */}
         <button
           type="button"
@@ -674,100 +732,209 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {mobileOpen && (
         <div className="fixed inset-0 z-40 lg:hidden flex">
           <div
-            className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
+            className="fixed inset-0 bg-black/50 backdrop-blur-[2px] animate-fade-in"
             onClick={onCloseMobile}
           />
-          <div className="relative z-10 h-full">{sidebarContent}</div>
+          <div className="relative z-10 h-full animate-drawer-in shadow-2xl">{sidebarContent}</div>
         </div>
       )}
 
-      {/* Right-Click Context Menu for Chats (Move to Folder / Rename / Delete) */}
+      {/* Chat Actions: Native Bottom Sheet on Mobile (< sm) + Floating Context Menu on Desktop (sm+) */}
       {contextMenu && (
-        <div
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-56 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-xl p-1.5 text-xs"
-        >
-          <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-            {isFa ? 'انتقال به پوشه / پروژه' : 'Move to Folder / Project'}
-          </div>
-          {projects.length === 0 ? (
-            <button
-              type="button"
-              onClick={() => {
-                setContextMenu(null);
-                onCreateProject();
-              }}
-              className="w-full text-start flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--accent)] cursor-pointer"
+        <>
+          {/* Mobile Native Bottom Action Sheet */}
+          <div className="fixed inset-0 z-50 sm:hidden flex flex-col justify-end">
+            <div
+              className="fixed inset-0 bg-black/50 backdrop-blur-[2px] animate-fade-in"
+              onClick={() => setContextMenu(null)}
+            />
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative z-10 rounded-t-3xl bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] shadow-2xl p-4 pb-safe space-y-3 animate-sheet-up max-h-[82dvh] overflow-y-auto scroll-touch"
             >
-              <Plus className="w-3.5 h-3.5" />
-              {isFa ? 'ساخت پوشه جدید' : 'Create a folder first'}
-            </button>
-          ) : (
-            <div className="max-h-40 overflow-y-auto space-y-0.5">
-              {projects.map((proj) => {
-                const isCurrent = contextMenu.chat.projectId === proj.id;
-                return (
+              <div className="w-10 h-1 rounded-full bg-[var(--border-subtle)] mx-auto" />
+              <div className="text-sm font-semibold text-[var(--text-primary)] truncate px-1">
+                {contextMenu.chat.title}
+              </div>
+
+              <div className="space-y-1">
+                <div className="px-1 text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                  {isFa ? 'انتقال به پوشه / پروژه' : 'Move to Folder / Project'}
+                </div>
+                {projects.length === 0 ? (
                   <button
-                    key={proj.id}
                     type="button"
                     onClick={() => {
-                      onMoveChatToProject(contextMenu.chat.id, proj.id);
-                      setExpandedProjects((prev) => ({ ...prev, [proj.id]: true }));
                       setContextMenu(null);
+                      onCreateProject();
                     }}
-                    className="w-full text-start flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-primary)] cursor-pointer"
+                    className="w-full text-start flex items-center gap-2.5 px-3 py-3 rounded-2xl bg-[var(--bg-elevated)] text-[var(--accent)] text-sm font-medium cursor-pointer"
                   >
-                    <span className="inline-flex items-center gap-2 min-w-0">
-                      <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: proj.color }} />
-                      <span className="truncate">{proj.name}</span>
-                    </span>
-                    {isCurrent && <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />}
+                    <Plus className="w-4 h-4" />
+                    {isFa ? 'ساخت پوشه جدید' : 'Create a folder first'}
                   </button>
-                );
-              })}
-              {contextMenu.chat.projectId && (
+                ) : (
+                  <div className="space-y-1 max-h-44 overflow-y-auto scroll-touch">
+                    {projects.map((proj) => {
+                      const isCurrent = contextMenu.chat.projectId === proj.id;
+                      return (
+                        <button
+                          key={proj.id}
+                          type="button"
+                          onClick={() => {
+                            onMoveChatToProject(contextMenu.chat.id, proj.id);
+                            setExpandedProjects((prev) => ({ ...prev, [proj.id]: true }));
+                            setContextMenu(null);
+                          }}
+                          className="w-full text-start flex items-center justify-between gap-2 px-3 py-2.5 rounded-2xl bg-[var(--bg-elevated)]/70 active:bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-2.5 min-w-0">
+                            <Folder className="w-4 h-4 shrink-0" style={{ color: proj.color }} />
+                            <span className="truncate">{proj.name}</span>
+                          </span>
+                          {isCurrent && <Check className="w-4 h-4 text-[var(--accent)] shrink-0" />}
+                        </button>
+                      );
+                    })}
+                    {contextMenu.chat.projectId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onMoveChatToProject(contextMenu.chat.id, null);
+                          setContextMenu(null);
+                        }}
+                        className="w-full text-start flex items-center gap-2.5 px-3 py-2.5 rounded-2xl bg-[var(--bg-elevated)]/70 text-sm text-[var(--text-secondary)] cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                        {isFa ? 'خارج کردن از پوشه' : 'Remove from folder'}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="border-t border-[var(--border-subtle)] pt-2 space-y-1.5">
                 <button
                   type="button"
                   onClick={() => {
-                    onMoveChatToProject(contextMenu.chat.id, null);
+                    setRenamingId(contextMenu.chat.id);
+                    setRenameText(contextMenu.chat.title);
                     setContextMenu(null);
                   }}
-                  className="w-full text-start flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
+                  className="w-full text-start flex items-center gap-2.5 px-3 py-3 rounded-2xl bg-[var(--bg-elevated)]/70 text-sm font-medium text-[var(--text-primary)] cursor-pointer"
                 >
-                  <X className="w-3.5 h-3.5" />
-                  {isFa ? 'خارج کردن از پوشه' : 'Remove from folder'}
+                  <Pencil className="w-4 h-4 text-[var(--text-secondary)]" />
+                  {isFa ? 'تغییر نام گفتگو' : 'Rename Chat'}
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteChat(contextMenu.chat.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full text-start flex items-center gap-2.5 px-3 py-3 rounded-2xl bg-red-500/10 text-sm font-medium text-red-600 dark:text-red-400 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  {isFa ? 'حذف گفتگو' : 'Delete Chat'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setContextMenu(null)}
+                  className="w-full py-3 rounded-2xl border border-[var(--border-subtle)] text-sm font-semibold text-[var(--text-secondary)] cursor-pointer"
+                >
+                  {isFa ? 'بستن' : 'Cancel'}
+                </button>
+              </div>
             </div>
-          )}
+          </div>
 
-          <div className="my-1 border-t border-[var(--border-subtle)]" />
+          {/* Desktop Right-Click Context Menu */}
+          <div
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            onClick={(e) => e.stopPropagation()}
+            className="hidden sm:block fixed z-50 w-56 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-xl p-1.5 text-xs"
+          >
+            <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              {isFa ? 'انتقال به پوشه / پروژه' : 'Move to Folder / Project'}
+            </div>
+            {projects.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null);
+                  onCreateProject();
+                }}
+                className="w-full text-start flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--accent)] cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {isFa ? 'ساخت پوشه جدید' : 'Create a folder first'}
+              </button>
+            ) : (
+              <div className="max-h-40 overflow-y-auto space-y-0.5">
+                {projects.map((proj) => {
+                  const isCurrent = contextMenu.chat.projectId === proj.id;
+                  return (
+                    <button
+                      key={proj.id}
+                      type="button"
+                      onClick={() => {
+                        onMoveChatToProject(contextMenu.chat.id, proj.id);
+                        setExpandedProjects((prev) => ({ ...prev, [proj.id]: true }));
+                        setContextMenu(null);
+                      }}
+                      className="w-full text-start flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2 min-w-0">
+                        <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: proj.color }} />
+                        <span className="truncate">{proj.name}</span>
+                      </span>
+                      {isCurrent && <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />}
+                    </button>
+                  );
+                })}
+                {contextMenu.chat.projectId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onMoveChatToProject(contextMenu.chat.id, null);
+                      setContextMenu(null);
+                    }}
+                    className="w-full text-start flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    {isFa ? 'خارج کردن از پوشه' : 'Remove from folder'}
+                  </button>
+                )}
+              </div>
+            )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setRenamingId(contextMenu.chat.id);
-              setRenameText(contextMenu.chat.title);
-              setContextMenu(null);
-            }}
-            className="w-full text-start flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-primary)] cursor-pointer"
-          >
-            <Pencil className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-            {isFa ? 'تغییر نام' : 'Rename'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onDeleteChat(contextMenu.chat.id);
-              setContextMenu(null);
-            }}
-            className="w-full text-start flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-red-500/10 text-red-600 dark:text-red-400 cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            {isFa ? 'حذف گفتگو' : 'Delete'}
-          </button>
-        </div>
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+            <button
+              type="button"
+              onClick={() => {
+                setRenamingId(contextMenu.chat.id);
+                setRenameText(contextMenu.chat.title);
+                setContextMenu(null);
+              }}
+              className="w-full text-start flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-primary)] cursor-pointer"
+            >
+              <Pencil className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+              {isFa ? 'تغییر نام' : 'Rename'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onDeleteChat(contextMenu.chat.id);
+                setContextMenu(null);
+              }}
+              className="w-full text-start flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-red-500/10 text-red-600 dark:text-red-400 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {isFa ? 'حذف گفتگو' : 'Delete'}
+            </button>
+          </div>
+        </>
       )}
     </>
   );

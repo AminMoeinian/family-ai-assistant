@@ -284,26 +284,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const todayStr = new Date().toISOString().slice(0, 10);
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--text-primary)] pb-safe">
       {/* Top Bar */}
-      <header className="sticky top-0 z-20 bg-[var(--bg-surface)]/90 backdrop-blur border-b border-[var(--border-subtle)]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
+      <header className="sticky top-0 z-20 pt-safe bg-[var(--bg-surface)]/92 backdrop-blur-md border-b border-[var(--border-subtle)]">
+        <div className="max-w-6xl mx-auto px-3.5 sm:px-6 py-2.5 sm:py-0 sm:h-16 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={onBackToChat}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] text-xs font-medium cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] active:scale-95 text-xs font-medium cursor-pointer shrink-0"
             >
               <ArrowLeft className="w-4 h-4" />
-              Back to Chat
+              <span className="hidden xs:inline sm:inline">Back</span>
             </button>
-            <div className="flex items-center gap-2">
-              <Shield className="w-5 h-5 text-[var(--accent)]" />
-              <h1 className="text-base font-semibold">Family Admin Panel</h1>
+            <div className="flex items-center gap-2 min-w-0">
+              <Shield className="w-4.5 h-4.5 sm:w-5 sm:h-5 text-[var(--accent)] shrink-0" />
+              <h1 className="text-sm sm:text-base font-semibold truncate">Family Admin Panel</h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-1 bg-[var(--bg-elevated)] p-1 rounded-xl text-xs font-medium">
+          <div className="flex items-center gap-1 bg-[var(--bg-elevated)] p-1 rounded-xl text-xs font-medium overflow-x-auto no-scrollbar">
             <button
               type="button"
               onClick={() => setActiveTab('users')}

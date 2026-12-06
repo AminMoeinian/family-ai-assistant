@@ -28,6 +28,7 @@ import {
   VolumeX,
   Pencil,
   BookOpen,
+  SquarePen,
 } from 'lucide-react';
 import type {
   ChatAttachment,
@@ -63,6 +64,7 @@ interface ChatViewProps {
   darkMode: boolean;
   onToggleDarkMode: () => void;
   onOpenMobileSidebar: () => void;
+  onNewChat: () => void;
   onOpenGuide: () => void;
   onOpenSettings: () => void;
   onEditProject: (project: ProjectItem) => void;
@@ -92,6 +94,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   darkMode,
   onToggleDarkMode,
   onOpenMobileSidebar,
+  onNewChat,
   onOpenGuide,
   onOpenSettings,
   onEditProject,
@@ -427,118 +430,171 @@ export const ChatView: React.FC<ChatViewProps> = ({
           />
         </div>
       )}
-      {/* Top Bar */}
-      <header className="h-14 shrink-0 px-3 sm:px-5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 backdrop-blur flex items-center justify-between gap-2 z-10">
-        <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={onOpenMobileSidebar}
-            className="lg:hidden p-2 rounded-xl text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] cursor-pointer"
-            aria-label="Open sidebar"
-          >
-            <Menu className="w-5 h-5" />
-          </button>
-
-          {/* Unified Chat | Cowork Mode Switcher */}
-          <div className="inline-flex items-center rounded-xl bg-[var(--bg-elevated)] p-0.5 border border-[var(--border-subtle)] text-xs font-semibold shrink-0">
+      {/* Top App Bar (Native Mobile + Full Desktop) */}
+      <header className="shrink-0 pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/92 backdrop-blur-md z-10">
+        <div className="h-14 px-2.5 sm:px-5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 lg:flex-initial">
             <button
               type="button"
-              className="px-2.5 py-1 rounded-lg bg-[var(--accent)] text-white shadow-2xs cursor-pointer"
+              onClick={onOpenMobileSidebar}
+              className="lg:hidden w-10 h-10 shrink-0 rounded-xl flex items-center justify-center text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] active:scale-95 transition-all cursor-pointer"
+              aria-label="Open menu"
             >
-              {lang === 'fa' ? 'چت' : 'Chat'}
+              <Menu className="w-5 h-5" />
             </button>
+
+            {/* Desktop Unified Chat | Cowork Mode Switcher */}
+            <div className="hidden lg:inline-flex items-center rounded-xl bg-[var(--bg-elevated)] p-0.5 border border-[var(--border-subtle)] text-xs font-semibold shrink-0">
+              <button
+                type="button"
+                className="px-2.5 py-1 rounded-lg bg-[var(--accent)] text-white shadow-2xs cursor-pointer"
+              >
+                {lang === 'fa' ? 'چت' : 'Chat'}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenCowork}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                title={lang === 'fa' ? 'حالت Cowork: ساخت خودکار سند، اسلاید، اکسل و کار با پوشه' : 'Switch to Cowork Mode'}
+              >
+                <Briefcase className="w-3.5 h-3.5" />
+                <span>Cowork</span>
+              </button>
+            </div>
+
+            <div className="min-w-0 flex-1 lg:flex-initial flex justify-center lg:justify-start">
+              <ModelSelector
+                models={models}
+                selectedModelId={selectedModelId}
+                onSelect={onSelectModel}
+              />
+            </div>
+
+            {activeProject && (
+              <button
+                type="button"
+                onClick={() => onEditProject(activeProject)}
+                className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]/50 transition-colors cursor-pointer truncate max-w-[200px]"
+                title="Project instructions & reference files"
+              >
+                <FolderKanban
+                  className="w-3.5 h-3.5 shrink-0"
+                  style={{ color: activeProject.color }}
+                />
+                <span className="truncate">{activeProject.name}</span>
+                {activeProject.contextFiles.length > 0 && (
+                  <span className="inline-flex items-center gap-0.5 text-[10px] text-[var(--text-secondary)]">
+                    <FileText className="w-3 h-3" />
+                    {activeProject.contextFiles.length}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
+
+          {/* Mobile Right Quick Actions (Cowork + New Chat) */}
+          <div className="flex lg:hidden items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={onOpenCowork}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-              title={lang === 'fa' ? 'حالت Cowork: ساخت خودکار سند، اسلاید، اکسل و کار با پوشه' : 'Switch to Cowork Mode'}
+              className="w-9 h-9 rounded-xl flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--accent)] hover:bg-[var(--bg-elevated)] active:scale-95 transition-all cursor-pointer"
+              title={lang === 'fa' ? 'استودیو Cowork' : 'Cowork Studio'}
+              aria-label="Cowork Studio"
             >
-              <Briefcase className="w-3.5 h-3.5" />
-              <span>Cowork</span>
+              <Briefcase className="w-[18px] h-[18px]" />
+            </button>
+            <button
+              type="button"
+              onClick={onNewChat}
+              className="w-10 h-10 rounded-xl flex items-center justify-center text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] active:scale-95 transition-all cursor-pointer"
+              title={t('newChat')}
+              aria-label={t('newChat')}
+            >
+              <SquarePen className="w-[19px] h-[19px]" />
             </button>
           </div>
 
-          <ModelSelector
-            models={models}
-            selectedModelId={selectedModelId}
-            onSelect={onSelectModel}
-          />
+          {/* Desktop Right Controls */}
+          <div className="hidden lg:flex items-center gap-1.5 shrink-0">
+            {messages.length > 0 && (
+              <button
+                type="button"
+                onClick={handleExportChatMarkdown}
+                className="p-2 rounded-xl text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                title={lang === 'fa' ? 'دانلود گفتگو (Markdown)' : 'Export chat as Markdown'}
+              >
+                <Download className="w-4 h-4" />
+              </button>
+            )}
 
-          {activeProject && (
+            {profile.memoryEnabled && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                title="Manage Personal Memory"
+              >
+                <Brain className="w-3.5 h-3.5 text-[var(--accent)]" />
+                <span>{memoryCount} {t('memoryBadge')}</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => onEditProject(activeProject)}
-              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]/50 transition-colors cursor-pointer truncate max-w-[200px]"
-              title="Project instructions & reference files"
+              onClick={onOpenGuide}
+              className="p-2 rounded-xl text-[var(--text-secondary)] hover:text-[var(--accent)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+              title={lang === 'fa' ? 'راهنمای امکانات و کلیدها' : 'Guide & How It Works'}
             >
-              <FolderKanban
-                className="w-3.5 h-3.5 shrink-0"
-                style={{ color: activeProject.color }}
-              />
-              <span className="truncate">{activeProject.name}</span>
-              {activeProject.contextFiles.length > 0 && (
-                <span className="inline-flex items-center gap-0.5 text-[10px] text-[var(--text-secondary)]">
-                  <FileText className="w-3 h-3" />
-                  {activeProject.contextFiles.length}
-                </span>
-              )}
+              <BookOpen className="w-4 h-4" />
             </button>
-          )}
-        </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {messages.length > 0 && (
             <button
               type="button"
-              onClick={handleExportChatMarkdown}
+              onClick={toggleLang}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] text-xs font-semibold text-[var(--text-primary)] transition-colors cursor-pointer"
+              title={lang === 'en' ? 'تغییر زبان به فارسی' : 'Switch to English'}
+            >
+              <Languages className="w-3.5 h-3.5 text-[var(--accent)]" />
+              <span>{lang === 'en' ? 'فا' : 'EN'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleDarkMode}
               className="p-2 rounded-xl text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
-              title={lang === 'fa' ? 'دانلود گفتگو (Markdown)' : 'Export chat as Markdown'}
+              title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
             >
-              <Download className="w-4 h-4" />
+              {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
             </button>
-          )}
-
-          {profile.memoryEnabled && (
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
-              title="Manage Personal Memory"
-            >
-              <Brain className="w-3.5 h-3.5 text-[var(--accent)]" />
-              <span>{memoryCount} {t('memoryBadge')}</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onOpenGuide}
-            className="p-2 rounded-xl text-[var(--text-secondary)] hover:text-[var(--accent)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
-            title={lang === 'fa' ? 'راهنمای امکانات و کلیدها' : 'Guide & How It Works'}
-          >
-            <BookOpen className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleLang}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] text-xs font-semibold text-[var(--text-primary)] transition-colors cursor-pointer"
-            title={lang === 'en' ? 'تغییر زبان به فارسی' : 'Switch to English'}
-          >
-            <Languages className="w-3.5 h-3.5 text-[var(--accent)]" />
-            <span>{lang === 'en' ? 'فا' : 'EN'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleDarkMode}
-            className="p-2 rounded-xl text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
-            title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-          >
-            {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
-          </button>
+          </div>
         </div>
       </header>
+
+      {/* Compact Mobile Project Strip (when inside a Folder / Project) */}
+      {activeProject && (
+        <div className="lg:hidden shrink-0 px-3 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => onEditProject(activeProject)}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)] truncate cursor-pointer"
+          >
+            <FolderKanban
+              className="w-3.5 h-3.5 shrink-0"
+              style={{ color: activeProject.color }}
+            />
+            <span className="truncate">{activeProject.name}</span>
+            {activeProject.contextFiles.length > 0 && (
+              <span className="inline-flex items-center gap-0.5 text-[10px] text-[var(--text-secondary)] shrink-0">
+                <FileText className="w-3 h-3" />
+                {activeProject.contextFiles.length}
+              </span>
+            )}
+          </button>
+          <span className="text-[10px] text-[var(--text-secondary)] shrink-0">
+            {lang === 'fa' ? 'تنظیمات پوشه' : 'Tap to edit'}
+          </span>
+        </div>
+      )}
 
       {/* Memory Saved Toast */}
       {memoryToast && (
@@ -551,17 +607,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
       )}
 
       {/* Messages Area */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden scroll-touch px-3.5 sm:px-6 py-4 sm:py-6">
         <div className="max-w-3xl mx-auto">
           {messages.length === 0 && !isStreaming ? (
-            <div className="py-10 sm:py-16 text-center">
-              <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[var(--accent)]/12 text-[var(--accent)] mb-4">
-                <Sparkles className="w-6 h-6" />
+            <div className="py-5 sm:py-16 text-center">
+              <div className="inline-flex items-center justify-center w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-[var(--accent)]/12 text-[var(--accent)] mb-3 sm:mb-4">
+                <Sparkles className="w-5 h-5 sm:w-6 sm:h-6" />
               </div>
-              <h2 className="font-serif-display text-3xl sm:text-4xl font-normal text-[var(--text-primary)] tracking-tight">
+              <h2 className="font-serif-display text-2xl sm:text-4xl font-normal text-[var(--text-primary)] tracking-tight px-2">
                 {t('welcomeGreeting')} {firstName}
               </h2>
-              <p className="mt-2 text-sm text-[var(--text-secondary)] max-w-md mx-auto">
+              <p className="mt-1.5 sm:mt-2 text-xs sm:text-sm text-[var(--text-secondary)] max-w-md mx-auto px-2 leading-relaxed">
                 {activeProject
                   ? `${activeProject.name}${
                       activeProject.contextFiles.length > 0
@@ -571,15 +627,45 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   : t('welcomeSub')}
               </p>
 
-              <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 gap-3 text-start">
+              {/* Mobile Quick App Pills (Cowork / Guide / Memory) */}
+              <div className="mt-4 flex lg:hidden items-center justify-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={onOpenCowork}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] active:scale-95 transition-transform cursor-pointer"
+                >
+                  <Briefcase className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  Cowork
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenGuide}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] active:scale-95 transition-transform cursor-pointer"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  {lang === 'fa' ? 'راهنما' : 'Guide'}
+                </button>
+                {profile.memoryEnabled && (
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] active:scale-95 transition-transform cursor-pointer"
+                  >
+                    <Brain className="w-3.5 h-3.5 text-[var(--accent)]" />
+                    {memoryCount} {t('memoryBadge')}
+                  </button>
+                )}
+              </div>
+
+              <div className="mt-5 sm:mt-8 grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 text-start">
                 {starterPrompts.map((item) => (
                   <button
                     key={item.title}
                     type="button"
                     onClick={() => onSendMessage(item.prompt)}
-                    className="p-4 rounded-2xl bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] transition-all shadow-2xs cursor-pointer group"
+                    className="p-3.5 sm:p-4 rounded-2xl bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] active:scale-[0.985] border border-[var(--border-subtle)] transition-all shadow-2xs cursor-pointer group"
                   >
-                    <div className="text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)] transition-colors">
+                    <div className="text-[13px] sm:text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)] transition-colors">
                       {item.title}
                     </div>
                     <p className="mt-1 text-xs text-[var(--text-secondary)] line-clamp-2 leading-relaxed">
@@ -590,7 +676,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             </div>
           ) : (
-            <div className="space-y-6 pb-4">
+            <div className="space-y-5 sm:space-y-6 pb-4">
               {messages.map((msg, idx) => {
                 const isUser = msg.role === 'user';
                 const isLastAssistant = !isUser && idx === messages.length - 1 && !isStreaming;
@@ -598,18 +684,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 return (
                   <div
                     key={msg.id}
-                    className={`flex gap-3 sm:gap-4 ${isUser ? 'justify-end' : 'justify-start'}`}
+                    className={`flex gap-2.5 sm:gap-4 ${isUser ? 'justify-end' : 'justify-start'}`}
                   >
                     {!isUser && (
-                      <div className="w-8 h-8 rounded-xl bg-[var(--accent)] text-white flex items-center justify-center shrink-0 mt-0.5 shadow-2xs">
-                        <Sparkles className="w-4 h-4" />
+                      <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-[var(--accent)] text-white flex items-center justify-center shrink-0 mt-0.5 shadow-2xs">
+                        <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                       </div>
                     )}
 
                     <div
                       className={`min-w-0 ${
                         isUser
-                          ? 'max-w-[85%] sm:max-w-[78%] rounded-2xl rounded-tr-sm px-4 py-3 bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)]'
+                          ? 'max-w-[88%] sm:max-w-[78%] rounded-2xl rounded-ee-sm px-3.5 sm:px-4 py-2.5 sm:py-3 bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)]'
                           : 'flex-1'
                       }`}
                     >
@@ -704,7 +790,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                       setEditingMsgIdx(idx);
                                       setEditingMsgText(msg.content);
                                     }}
-                                    className="mt-1 opacity-0 group-hover/umsg:opacity-100 inline-flex items-center gap-1 text-[10px] text-[var(--text-secondary)] hover:text-[var(--accent)] transition-opacity cursor-pointer"
+                                    className="mt-1 opacity-65 sm:opacity-0 sm:group-hover/umsg:opacity-100 inline-flex items-center gap-1 text-[11px] sm:text-[10px] text-[var(--text-secondary)] hover:text-[var(--accent)] transition-opacity cursor-pointer"
                                   >
                                     <Pencil className="w-3 h-3" />
                                     {lang === 'fa' ? 'ویرایش' : 'Edit'}
@@ -719,11 +805,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       )}
 
                       {!isUser && (
-                        <div className="mt-2 flex items-center gap-1.5 text-[var(--text-secondary)]">
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[var(--text-secondary)]">
                           <button
                             type="button"
                             onClick={() => handleCopyMessage(msg.id, msg.content)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[11px] transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-xl sm:rounded-lg hover:bg-[var(--bg-elevated)] active:bg-[var(--bg-elevated)] text-xs sm:text-[11px] transition-colors cursor-pointer"
                           >
                             {copiedId === msg.id ? (
                               <>
@@ -741,7 +827,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           <button
                             type="button"
                             onClick={() => handleToggleSpeak(msg.id, msg.content)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[11px] transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-xl sm:rounded-lg hover:bg-[var(--bg-elevated)] active:bg-[var(--bg-elevated)] text-xs sm:text-[11px] transition-colors cursor-pointer"
                             title={lang === 'fa' ? 'خواندن صوتی پاسخ' : 'Read aloud'}
                           >
                             {speakingId === msg.id ? (
@@ -761,7 +847,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             <button
                               type="button"
                               onClick={onRegenerate}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[11px] transition-colors cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-xl sm:rounded-lg hover:bg-[var(--bg-elevated)] active:bg-[var(--bg-elevated)] text-xs sm:text-[11px] transition-colors cursor-pointer"
                             >
                               <RotateCcw className="w-3.5 h-3.5" />
                               <span>{t('regenerate')}</span>
@@ -827,11 +913,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       </div>
 
-      {/* Bottom Composer */}
-      <div className="shrink-0 px-3 sm:px-6 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)] to-transparent">
+      {/* Bottom Composer (Native Floating Pill) */}
+      <div className="shrink-0 px-2.5 sm:px-6 pb-safe pt-2 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)]/95 to-transparent">
         <form
           onSubmit={handleSubmit}
-          className="relative max-w-3xl mx-auto rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-sm focus-within:border-[var(--accent)]/70 focus-within:ring-2 focus-within:ring-[var(--accent)]/15 transition-all p-2"
+          className="relative max-w-3xl mx-auto rounded-[24px] sm:rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-sm focus-within:border-[var(--accent)]/70 focus-within:ring-2 focus-within:ring-[var(--accent)]/15 transition-all p-2"
         >
           {/* Claude-Code Style Slash Command Palette */}
           {matchingSlash.length > 0 && (
@@ -969,19 +1055,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 ? `${activeProject.name} — ${t('composerPlaceholder')}`
                 : t('composerPlaceholder')
             }
-            className="w-full px-3 py-2 bg-transparent text-sm sm:text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]/70 focus:outline-none resize-none max-h-44"
+            className="w-full px-3 py-2 bg-transparent text-[16px] sm:text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]/70 focus:outline-none resize-none max-h-40 sm:max-h-44"
           />
 
-          <div className="flex items-center justify-between px-1.5 pt-1">
-            <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="flex items-center justify-between gap-1.5 px-1 pt-1">
+            <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
               <button
                 type="button"
                 disabled={isStreaming || attaching}
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 w-9 h-9 sm:w-auto sm:px-2.5 sm:py-1.5 rounded-full sm:rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] active:scale-95 transition-all disabled:opacity-40 cursor-pointer shrink-0"
                 title={lang === 'fa' ? 'افزودن عکس یا فایل (یا کشیدن و رها کردن)' : 'Attach image or file (or drag & drop / paste)'}
               >
-                <Paperclip className="w-4 h-4" />
+                <Paperclip className="w-[18px] h-[18px] sm:w-4 sm:h-4" />
                 <span className="hidden sm:inline">
                   {lang === 'fa' ? 'عکس / فایل' : 'Attach'}
                 </span>
@@ -991,14 +1077,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <button
                 type="button"
                 onClick={onToggleWebSearch}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1 h-9 px-2.5 sm:py-1.5 rounded-full sm:rounded-xl border text-xs font-medium active:scale-95 transition-all cursor-pointer shrink-0 ${
                   enableWebSearch
                     ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-400'
                     : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
                 }`}
                 title={lang === 'fa' ? 'جستجوی زنده در وب (مثل Gemini / ChatGPT Search)' : 'Live Web Search Grounding'}
               >
-                <Globe className="w-3.5 h-3.5" />
+                <Globe className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                 <span className="hidden sm:inline">{lang === 'fa' ? 'وب' : 'Web'}</span>
               </button>
 
@@ -1006,19 +1092,50 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <button
                 type="button"
                 onClick={handleToggleVoice}
-                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center w-9 h-9 rounded-full sm:rounded-xl text-xs font-medium active:scale-95 transition-all cursor-pointer shrink-0 ${
                   isListening
                     ? 'bg-red-500/15 text-red-600 dark:text-red-400 animate-pulse'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
                 }`}
                 title={lang === 'fa' ? 'تایپ صوتی (فارسی و انگلیسی)' : 'Voice input (EN / FA)'}
               >
-                {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                {isListening ? <MicOff className="w-[18px] h-[18px]" /> : <Mic className="w-[18px] h-[18px]" />}
               </button>
 
-              {/* Thinking Effort Selector */}
+              {/* Mobile Compact Effort Cycle Pill (1-tap cycle: Fast → Balanced → Deep) */}
+              <button
+                type="button"
+                onClick={() =>
+                  onSelectThinkingEffort(
+                    thinkingEffort === 'low'
+                      ? 'medium'
+                      : thinkingEffort === 'medium'
+                        ? 'high'
+                        : 'low'
+                  )
+                }
+                className="sm:hidden inline-flex items-center gap-1 h-9 px-2.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-primary)] active:scale-95 transition-all cursor-pointer shrink-0"
+                title={lang === 'fa' ? 'تغییر دقت تفکر مدل' : 'Cycle thinking effort'}
+              >
+                <Brain className="w-3.5 h-3.5 text-[var(--accent)]" />
+                <span>
+                  {thinkingEffort === 'low'
+                    ? lang === 'fa'
+                      ? 'سریع'
+                      : 'Fast'
+                    : thinkingEffort === 'high'
+                      ? lang === 'fa'
+                        ? 'عمیق'
+                        : 'Deep'
+                      : lang === 'fa'
+                        ? 'متعادل'
+                        : 'Med'}
+                </span>
+              </button>
+
+              {/* Desktop Thinking Effort Segmented Control */}
               <div
-                className="inline-flex items-center rounded-xl bg-[var(--bg-elevated)] p-0.5 border border-[var(--border-subtle)] text-[11px]"
+                className="hidden sm:inline-flex items-center rounded-xl bg-[var(--bg-elevated)] p-0.5 border border-[var(--border-subtle)] text-[11px]"
                 title={lang === 'fa' ? 'میزان تفکر و دقت مدل' : 'Thinking / Reasoning Effort'}
               >
                 <Brain className="w-3.5 h-3.5 text-[var(--accent)] mx-1.5 shrink-0" />
@@ -1049,7 +1166,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <button
                 type="button"
                 onClick={onStopStreaming}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-800 dark:bg-stone-200 text-white dark:text-stone-900 text-xs font-medium cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-full sm:rounded-xl bg-stone-800 dark:bg-stone-200 text-white dark:text-stone-900 text-xs font-medium active:scale-95 transition-transform cursor-pointer shrink-0"
               >
                 <Square className="w-3 h-3 fill-current" />
                 {t('stop')}
@@ -1058,7 +1175,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <button
                 type="submit"
                 disabled={(!input.trim() && pendingAttachments.length === 0) || attaching}
-                className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white transition-colors disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-full sm:rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] active:scale-95 text-white shadow-2xs transition-all disabled:opacity-40 cursor-pointer shrink-0"
                 aria-label="Send message"
               >
                 <Send className="w-4 h-4" />

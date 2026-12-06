@@ -40,7 +40,7 @@ const CodeBlock: React.FC<{
   return (
     <div
       dir="ltr"
-      className="my-3.5 rounded-xl overflow-hidden border border-stone-800/80 bg-[#1c1b1a] text-stone-100 shadow-xs"
+      className="my-3.5 w-full max-w-full rounded-xl overflow-hidden border border-stone-800/80 bg-[#1c1b1a] text-stone-100 shadow-xs"
     >
       <div className="flex items-center justify-between px-3.5 py-2 bg-[#262523] border-b border-stone-800 text-xs text-stone-400">
         <div className="flex items-center gap-2">
@@ -91,7 +91,7 @@ const CodeBlock: React.FC<{
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {
   return (
-    <div dir="auto" className="ai-markdown break-words">
+    <div dir="auto" className="ai-markdown max-w-full overflow-x-hidden break-words">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeHighlight]}
