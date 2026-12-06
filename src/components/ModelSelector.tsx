@@ -5,7 +5,6 @@ import {
   Sparkles,
   Zap,
   Brain,
-  Feather,
   Check,
   Crown,
   KeyRound,
@@ -21,16 +20,30 @@ interface ModelSelectorProps {
   onSelect: (modelId: string) => void;
 }
 
+function cleanBadge(badge?: string): string {
+  const cleaned = (badge || '')
+    .replace(/^\s*free\s*[·•-]\s*/i, '')
+    .replace(/\s*\(free\)\s*/gi, '')
+    .replace(/^\s*free\s*$/i, 'Fast')
+    .trim();
+  return cleaned || 'Fast';
+}
+
+function cleanModelName(name: string): string {
+  return name.replace(/\s*\(free\)\s*/gi, '').trim();
+}
+
 function inferCategory(model: ModelOption): ModelCategory {
   if (model.isPersonal) return 'personal';
-  if (model.category) return model.category;
   if (model.provider === 'auto' || model.id === 'auto-smart') return 'auto';
   if (model.tier === 'paid') return 'premium';
+  if (model.category === 'reasoning') return 'reasoning';
+  // Merge Writing & Multilingual into Fast / Everyday for a cleaner selector
+  if (model.category === 'writing' || model.category === 'fast') return 'fast';
   const lower = `${model.friendlyName} ${model.badge}`.toLowerCase();
-  if (lower.includes('reason') || lower.includes('flagship') || lower.includes('coding')) {
+  if (lower.includes('reason') || lower.includes('flagship') || lower.includes('deep') || lower.includes('coding') || lower.includes('kimi') || lower.includes('large 4')) {
     return 'reasoning';
   }
-  if (lower.includes('writ') || lower.includes('summary')) return 'writing';
   return 'fast';
 }
 
@@ -40,16 +53,14 @@ function getModelIcon(model: ModelOption) {
   if (cat === 'personal') return <KeyRound className="w-4 h-4" />;
   if (cat === 'premium') return <Crown className="w-4 h-4" />;
   if (cat === 'reasoning') return <Brain className="w-4 h-4" />;
-  if (cat === 'writing') return <Feather className="w-4 h-4" />;
   if (cat === 'fast') return <Zap className="w-4 h-4" />;
   return <Sparkles className="w-4 h-4" />;
 }
 
 const CATEGORY_ORDER: ModelCategory[] = [
   'auto',
-  'fast',
   'reasoning',
-  'writing',
+  'fast',
   'premium',
   'personal',
 ];
@@ -68,19 +79,20 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
 
   const categoryLabels: Record<ModelCategory, string> = {
     auto: isFa ? 'انتخاب هوشمند خودکار' : 'Smart Auto-Router',
-    fast: isFa ? 'سریع و روزمره (رایگان)' : 'Everyday & Fast (Free)',
-    reasoning: isFa ? 'استدلال عمیق و کدنویسی (رایگان)' : 'Reasoning & Coding (Free)',
-    writing: isFa ? 'نگارش و ترجمه (رایگان)' : 'Writing & Multilingual (Free)',
-    premium: isFa ? 'مدل‌های حرفه‌ای (پولی)' : 'Premium Models (Paid)',
+    reasoning: isFa ? 'پرچم‌دار و استدلال عمیق' : 'Flagship & Deep Reasoning',
+    fast: isFa ? 'سریع و روزمره' : 'Everyday & Fast',
+    writing: isFa ? 'سریع و روزمره' : 'Everyday & Fast',
+    premium: isFa ? 'مدل‌های حرفه‌ای' : 'Premium Models',
     personal: isFa ? 'مدل‌های شخصی من' : 'My Personal Models',
   };
 
   const grouped = useMemo(() => {
     const map = new Map<ModelCategory, ModelOption[]>();
     for (const cat of CATEGORY_ORDER) map.set(cat, []);
-    for (const m of models) {
+    const sorted = [...models].sort((a, b) => (a.sortOrder ?? 99) - (b.sortOrder ?? 99));
+    for (const m of sorted) {
       const cat = inferCategory(m);
-      map.get(cat)!.push(m);
+      map.get(cat)?.push(m);
     }
     return CATEGORY_ORDER.filter((cat) => (map.get(cat)?.length || 0) > 0).map((cat) => ({
       cat,
@@ -138,7 +150,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-sm font-semibold text-[var(--text-primary)] truncate">
-                      {model.friendlyName}
+                      {cleanModelName(model.friendlyName)}
                     </span>
                     <span
                       className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${
@@ -149,7 +161,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                             : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
                       }`}
                     >
-                      {model.badge}
+                      {cleanBadge(model.badge)}
                     </span>
                   </div>
                   <p className="text-xs text-[var(--text-secondary)] mt-0.5 leading-snug">
@@ -177,9 +189,11 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         aria-expanded={open}
       >
         <span className="text-[var(--accent)] shrink-0">{getModelIcon(selected)}</span>
-        <span className="truncate max-w-[135px] sm:max-w-[200px]">{selected.friendlyName}</span>
+        <span className="truncate max-w-[135px] sm:max-w-[200px]">
+          {cleanModelName(selected.friendlyName)}
+        </span>
         <span className="hidden md:inline-block text-[11px] font-medium px-2 py-0.5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] shrink-0">
-          {selected.badge}
+          {cleanBadge(selected.badge)}
         </span>
         <ChevronDown
           className={`w-4 h-4 text-[var(--text-secondary)] shrink-0 transition-transform ${

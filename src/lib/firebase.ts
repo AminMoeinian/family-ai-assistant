@@ -266,13 +266,21 @@ export async function updateSelfPreferences(
 // Models Config (`config/models`)
 // =============================================================================
 
+const CURRENT_CATALOG_VERSION = 4;
+
 export function subscribeModelsConfig(callback: (models: ModelOption[]) => void): () => void {
   const ref = doc(requireDb(), 'config', 'models');
   return onSnapshot(
     ref,
     (snap) => {
-      if (snap.exists() && Array.isArray(snap.data().items) && snap.data().items.length > 0) {
-        const items = [...(snap.data().items as ModelOption[])].sort(
+      const data = snap.exists() ? snap.data() : null;
+      if (
+        data &&
+        Number(data.catalogVersion || 0) >= CURRENT_CATALOG_VERSION &&
+        Array.isArray(data.items) &&
+        data.items.length > 0
+      ) {
+        const items = [...(data.items as ModelOption[])].sort(
           (a, b) => (a.sortOrder ?? 99) - (b.sortOrder ?? 99)
         );
         callback(items);
@@ -287,6 +295,7 @@ export function subscribeModelsConfig(callback: (models: ModelOption[]) => void)
 export async function saveModelsConfig(items: ModelOption[]): Promise<void> {
   await setDoc(doc(requireDb(), 'config', 'models'), {
     items,
+    catalogVersion: CURRENT_CATALOG_VERSION,
     updatedAt: Date.now(),
   });
 }

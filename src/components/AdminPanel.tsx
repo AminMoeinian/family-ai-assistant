@@ -105,6 +105,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   useEffect(() => {
+    refreshProxyStatus();
+  }, []);
+
+  useEffect(() => {
     if (activeTab === 'keys') {
       refreshProxyStatus();
     } else if (activeTab === 'budgets') {
@@ -980,21 +984,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               }> = [
                 {
                   id: 'gemini',
-                  name: 'Google AI Studio (Gemini Free)',
-                  dailyReqCap: 1500,
+                  name: 'Google AI Studio (Gemini)',
+                  dailyReqCap: 550,
                   dailyTokenCap: 1_000_000,
                   consoleUrl: 'https://aistudio.google.com/usage',
                 },
                 {
                   id: 'groq',
-                  name: 'Groq Cloud (Free Tier)',
+                  name: 'Groq Cloud',
                   dailyReqCap: 14400,
                   dailyTokenCap: 500_000,
                   consoleUrl: 'https://console.groq.com/settings/limits',
                 },
                 {
+                  id: 'nvidia',
+                  name: 'NVIDIA NIM (Kimi K3.1 / Mistral 1T)',
+                  dailyReqCap: 1000,
+                  dailyTokenCap: 1_000_000,
+                  consoleUrl: 'https://build.nvidia.com/',
+                },
+                {
+                  id: 'cohere',
+                  name: 'Cohere (Command A Plus / Translate)',
+                  dailyReqCap: 100,
+                  dailyTokenCap: 300_000,
+                  consoleUrl: 'https://dashboard.cohere.com/usage',
+                },
+                {
                   id: 'openrouter',
-                  name: 'OpenRouter (:free Tier)',
+                  name: 'OpenRouter (:free)',
                   dailyReqCap: 200,
                   dailyTokenCap: 500_000,
                   consoleUrl: 'https://openrouter.ai/activity',
@@ -1014,6 +1032,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   consoleUrl: 'https://huggingface.co/settings/billing',
                 },
               ];
+
+              const totalActiveKeys = Object.values(proxyStatus.poolCounts || {}).reduce(
+                (sum, n) => sum + (n || 0),
+                0
+              );
+              const activeProviderCount = Object.values(proxyStatus.poolCounts || {}).filter(
+                (n) => (n || 0) > 0
+              ).length;
+              const combinedDailyReqCapacity = FREE_BUDGETS.reduce((sum, prov) => {
+                const count =
+                  proxyStatus.poolCounts?.[prov.id] ||
+                  (proxyStatus.providers[prov.id] ? 1 : 0);
+                return sum + prov.dailyReqCap * count;
+              }, 0);
 
               const sharedLogs = familyLogs.filter((l) => !l.usedPersonalKey);
               const monthPrefix = todayStr.slice(0, 7);
@@ -1109,6 +1141,46 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           {lang === 'fa' ? 'کل توکن‌های ثبت‌شده:' : 'Tracked Tokens:'}{' '}
                           <strong>{formatTokensCompact(totalTokensTracked)}</strong>
                         </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Combined Multi-Account Pool Capacity Hero */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="p-4 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+                      <div className="text-[11px] text-[var(--text-secondary)]">
+                        {lang === 'fa' ? 'کلیدهای فعال در استخر' : 'Active Pool Keys'}
+                      </div>
+                      <div className="text-xl font-bold text-[var(--text-primary)] mt-1 font-mono-code">
+                        {totalActiveKeys || Object.values(proxyStatus.providers).filter(Boolean).length}{' '}
+                        <span className="text-xs font-sans font-normal text-[var(--text-secondary)]">
+                          ({activeProviderCount} {lang === 'fa' ? 'سرویس' : 'providers'})
+                        </span>
+                      </div>
+                    </div>
+                    <div className="p-4 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+                      <div className="text-[11px] text-[var(--text-secondary)]">
+                        {lang === 'fa' ? 'ظرفیت ترکیبی روزانه' : 'Combined Daily Capacity'}
+                      </div>
+                      <div className="text-xl font-bold text-emerald-700 dark:text-emerald-400 mt-1 font-mono-code">
+                        ~{combinedDailyReqCapacity.toLocaleString()}{' '}
+                        <span className="text-xs font-sans font-normal text-[var(--text-secondary)]">
+                          {lang === 'fa' ? 'درخواست/روز' : 'req/day'}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="p-4 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+                      <div className="text-[11px] text-[var(--text-secondary)]">
+                        {lang === 'fa' ? 'موتور جستجوی زنده وب' : 'Live Web Search Engine'}
+                      </div>
+                      <div className="text-base font-bold text-[var(--accent)] mt-1.5">
+                        {proxyStatus.webSearchProvider === 'serper'
+                          ? 'Google Serper + Tavily'
+                          : proxyStatus.webSearchProvider === 'tavily'
+                            ? 'Tavily AI Search'
+                            : proxyStatus.webSearchProvider === 'brave-api'
+                              ? 'Brave Search API'
+                              : 'Built-in Fallback'}
                       </div>
                     </div>
                   </div>

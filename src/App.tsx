@@ -140,14 +140,15 @@ export const App: React.FC = () => {
     return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
   });
 
-  // Apply dark mode class + keep mobile PWA status bar theme-color seamlessly matched
+  // Apply dark mode class + keep mobile PWA status bar & root canvas seamlessly matched (zero top blur/scrim!)
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
     localStorage.setItem('hearth-theme', darkMode ? 'dark' : 'light');
+    const bg = darkMode ? '#161618' : '#faf9f6';
+    document.documentElement.style.backgroundColor = bg;
+    document.body.style.backgroundColor = bg;
     const meta = document.getElementById('meta-theme-color');
-    if (meta) {
-      meta.setAttribute('content', darkMode ? '#161618' : '#faf9f6');
-    }
+    if (meta) meta.setAttribute('content', bg);
   }, [darkMode]);
 
   // Listen for browser Back/Forward hash route changes (#/, #/chat/:id, #/project/:id, #/usage, #/admin)
@@ -611,7 +612,7 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="h-[100dvh] flex overflow-hidden bg-[var(--bg-canvas)]">
+    <div className="fixed inset-0 flex overflow-hidden bg-[var(--bg-canvas)]">
       <Sidebar
         profile={profile}
         chats={chats}
