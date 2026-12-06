@@ -46,16 +46,17 @@ import type {
 } from '../types';
 import { DEFAULT_MODELS } from './defaultModels';
 
-// Public Firebase Web App config (NEVER put AI provider API keys here).
-// Configure these via GitHub Actions repository variables (vars.VITE_FIREBASE_*)
-// or a local .env file for local development.
+// Public Firebase Web App config (officially public client identifiers — NEVER put AI keys here).
+// Can be overridden via .env or GitHub Actions variables (VITE_FIREBASE_*).
 export const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || '',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || '',
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || '',
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyADcTwgk4TvVr0m73hCA93jxEKoEHgh0YA',
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'hearth-ai-family-am.firebaseapp.com',
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'hearth-ai-family-am',
+  storageBucket:
+    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'hearth-ai-family-am.firebasestorage.app',
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '873154362726',
+  appId:
+    import.meta.env.VITE_FIREBASE_APP_ID || '1:873154362726:web:b0613ac33bbfae0ad95ca7',
 };
 
 export const isFirebaseConfigured = Boolean(

@@ -11,8 +11,10 @@ import type {
 } from '../types';
 import { addUserMemory, auth, recordSharedDailyUsage } from './firebase';
 
+const DEFAULT_PROXY_BASE_URL = 'https://hearth-ai-proxy.aminmoeinian.workers.dev';
+
 export function getProxyBaseUrl(): string {
-  return (import.meta.env.VITE_PROXY_BASE_URL || '').trim().replace(/\/+$/, '');
+  return (import.meta.env.VITE_PROXY_BASE_URL || DEFAULT_PROXY_BASE_URL).trim().replace(/\/+$/, '');
 }
 
 export async function fetchProxyStatus(): Promise<{
