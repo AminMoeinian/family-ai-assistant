@@ -49,26 +49,39 @@ export async function fetchProxyStatus(): Promise<{
   url: string;
   ok: boolean;
   providers: Partial<Record<ProviderId, boolean>>;
+  poolCounts?: Partial<Record<ProviderId, number>>;
+  webSearchProvider?: string;
   error?: string;
 }> {
   const url = getProxyBaseUrl();
   if (!url) {
-    return { configured: false, url: '', ok: false, providers: {} };
+    return { configured: false, url: '', ok: false, providers: {}, poolCounts: {} };
   }
   try {
     const res = await fetch(`${url}/status`);
     if (!res.ok) {
-      return { configured: true, url, ok: false, providers: {}, error: `HTTP ${res.status}` };
+      return {
+        configured: true,
+        url,
+        ok: false,
+        providers: {},
+        poolCounts: {},
+        error: `HTTP ${res.status}`,
+      };
     }
     const data = (await res.json()) as {
       ok?: boolean;
       providers?: Partial<Record<ProviderId, boolean>>;
+      poolCounts?: Partial<Record<ProviderId, number>>;
+      webSearchProvider?: string;
     };
     return {
       configured: true,
       url,
       ok: Boolean(data.ok),
       providers: data.providers || {},
+      poolCounts: data.poolCounts || {},
+      webSearchProvider: data.webSearchProvider,
     };
   } catch (err) {
     return {
@@ -76,6 +89,7 @@ export async function fetchProxyStatus(): Promise<{
       url,
       ok: false,
       providers: {},
+      poolCounts: {},
       error: err instanceof Error ? err.message : 'Unable to reach proxy.',
     };
   }
@@ -367,6 +381,22 @@ function cleanKey(val?: string): string {
   return t;
 }
 
+function splitKeyPool(val?: string): string[] {
+  const raw = cleanKey(val);
+  if (!raw) return [];
+  const keys = Array.from(
+    new Set(
+      raw
+        .split(/[,\n\r]+/)
+        .map((k) => cleanKey(k))
+        .filter(Boolean)
+    )
+  );
+  if (keys.length <= 1) return keys;
+  const start = Math.floor(Date.now() / 1000) % keys.length;
+  return [...keys.slice(start), ...keys.slice(0, start)];
+}
+
 interface CandidateAttempt {
   provider: ProviderId;
   modelId: string;
@@ -382,55 +412,58 @@ function resolveCandidates(params: StreamChatParams): CandidateAttempt[] {
   const seen = new Set<string>();
 
   const pushCandidate = (c: CandidateAttempt) => {
-    const sig = `${c.provider}:${c.modelId}:${c.isPersonalKey ? 'p' : 's'}`;
+    const sig = `${c.provider}:${c.modelId}:${c.apiKey.slice(0, 8)}:${c.apiKey.slice(-4)}:${c.isPersonalKey ? 'p' : 's'}`;
     if (seen.has(sig) || !c.apiKey) return;
     seen.add(sig);
     candidates.push(c);
   };
 
-  // 1. Personal model chosen by the user -> strictly use their own key
+  // 1. Personal model chosen by the user -> strictly use their own key(s) (supports comma-separated multi-key pool!)
   if (model.isPersonal) {
     const pm = model as PersonalModelOption;
-    const key =
-      cleanKey(pm.apiKey) || cleanKey(userAiSettings.personalKeys[pm.provider]);
-    if (key) {
+    const keys = splitKeyPool(pm.apiKey).length
+      ? splitKeyPool(pm.apiKey)
+      : splitKeyPool(userAiSettings.personalKeys[pm.provider]);
+    keys.forEach((key, idx) => {
       pushCandidate({
         provider: pm.provider,
         modelId: pm.modelId,
         apiKey: key,
         baseUrl: pm.baseUrl,
-        isFallback: false,
+        isFallback: idx > 0,
         isPersonalKey: true,
       });
-    }
+    });
     return candidates;
   }
 
-  // 2. Shared family model: prefer user's own key if enabled (optimizes family tokens!)
-  const personalKeyForProvider = cleanKey(userAiSettings.personalKeys[model.provider]);
-  const sharedKeyForProvider = cleanKey(sharedProviders.keys[model.provider]);
+  // 2. Shared family model: prefer user's own key pool if enabled (optimizes family tokens!)
+  const personalKeysPool = splitKeyPool(userAiSettings.personalKeys[model.provider]);
+  const sharedKeysPool = splitKeyPool(sharedProviders.keys[model.provider]);
 
-  if (userAiSettings.preferPersonalKeys && personalKeyForProvider) {
-    pushCandidate({
-      provider: model.provider,
-      modelId: model.modelId,
-      apiKey: personalKeyForProvider,
-      baseUrl: model.baseUrl || sharedProviders.customBaseUrl,
-      isFallback: false,
-      isPersonalKey: true,
+  if (userAiSettings.preferPersonalKeys && personalKeysPool.length > 0) {
+    personalKeysPool.forEach((key, idx) => {
+      pushCandidate({
+        provider: model.provider,
+        modelId: model.modelId,
+        apiKey: key,
+        baseUrl: model.baseUrl || sharedProviders.customBaseUrl,
+        isFallback: idx > 0,
+        isPersonalKey: true,
+      });
     });
   }
 
-  if (sharedKeyForProvider) {
+  sharedKeysPool.forEach((key) => {
     pushCandidate({
       provider: model.provider,
       modelId: model.modelId,
-      apiKey: sharedKeyForProvider,
+      apiKey: key,
       baseUrl: model.baseUrl || sharedProviders.customBaseUrl,
       isFallback: candidates.length > 0,
       isPersonalKey: false,
     });
-  }
+  });
 
   // 3. Automatic free-tier failover chain (inspired by freellmapi)
   if (model.supportsFailover !== false) {

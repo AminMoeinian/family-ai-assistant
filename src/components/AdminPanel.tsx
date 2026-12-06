@@ -78,8 +78,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     url: string;
     ok: boolean;
     providers: Partial<Record<ProviderId, boolean>>;
+    poolCounts?: Partial<Record<ProviderId, number>>;
+    webSearchProvider?: string;
     error?: string;
-  }>({ loading: false, configured: false, url: '', ok: false, providers: {} });
+  }>({ loading: false, configured: false, url: '', ok: false, providers: {}, poolCounts: {} });
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const refreshProxyStatus = async () => {
@@ -856,10 +858,59 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </button>
             </div>
 
+            {/* Multi-Account Key Pool Scaling Banner */}
+            <div className="p-4 sm:p-5 rounded-2xl bg-[var(--accent)]/6 border border-[var(--accent)]/25 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]">
+                  {lang === 'fa'
+                    ? 'استخر چندکلیده (Multi-Account API Key Pool) — ظرفیت ۲×، ۳× تا ۱۵× رایگان!'
+                    : 'Multi-Account API Key Pool — Multiply Free Capacity 2×, 3× up to 15×!'}
+                </div>
+                <a
+                  href="https://dash.cloudflare.com/af489f92c00930c742ee55f101aba5ca/workers/services/view/hearth-ai-proxy/production/settings"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-[var(--accent)] text-white text-[11px] font-semibold"
+                >
+                  {lang === 'fa' ? 'تنظیمات کلیدها در Cloudflare' : 'Open Cloudflare Variables'}
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                {lang === 'fa'
+                  ? 'برای بالا بردن ظرفیت رایگان، می‌توانید چند کلید از اکانت‌های مختلف خانواده را به یک سرویس اضافه کنید. پروکسی به‌صورت خودکار بین کلیدها چرخش (Round-Robin) انجام می‌دهد و هر کلیدی که به محدودیت ۴۲۹ برسد را موقتاً استراحت داده و فوری سراغ کلید بعدی می‌رود:'
+                  : 'Combine free API keys from multiple accounts to multiply your family quota. The proxy automatically round-robins across healthy keys and puts any rate-limited (429) key on automatic cooldown:'}
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                <div className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
+                  <div className="font-semibold text-[var(--text-primary)]">
+                    {lang === 'fa' ? 'روش ۱ (تمیزترین): متغیرهای شماره‌دار (_2 تا _15)' : 'Option 1 (Cleanest): Numbered Vars (_2 .. _15)'}
+                  </div>
+                  <code className="block font-mono-code text-[10px] text-[var(--text-secondary)]">
+                    GEMINI_API_KEY, GEMINI_API_KEY_2, GEMINI_API_KEY_3
+                  </code>
+                </div>
+                <div className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
+                  <div className="font-semibold text-[var(--text-primary)]">
+                    {lang === 'fa' ? 'روش ۲: جدا کردن با ویرگول در یک کلید' : 'Option 2: Comma-Separated in One Secret'}
+                  </div>
+                  <code className="block font-mono-code text-[10px] text-[var(--text-secondary)]">
+                    GEMINI_API_KEY = key1,key2,key3
+                  </code>
+                </div>
+              </div>
+              <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                {lang === 'fa'
+                  ? 'نکته مهم برای Gemini: هر کلید باید از یک اکانت/پروژه Google Cloud جداگانه ساخته شده باشد (دو کلید داخل یک پروژه، سهمیه مشترک دارند).'
+                  : 'Gemini Tip: Each free key must come from a separate Google account / Google Cloud project (keys inside the same project share one quota).'}
+              </p>
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {ALL_PROVIDER_PRESETS.map((preset) => {
                 const secretName = `${preset.id.toUpperCase()}_API_KEY`;
-                const isSet = Boolean(proxyStatus.providers[preset.id]);
+                const keyCount = proxyStatus.poolCounts?.[preset.id] || (proxyStatus.providers[preset.id] ? 1 : 0);
+                const isSet = keyCount > 0;
                 return (
                   <div
                     key={preset.id}
@@ -882,7 +933,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             : 'bg-stone-500/15 text-[var(--text-secondary)]'
                         }`}
                       >
-                        {isSet ? 'Active on Proxy' : 'Not Set'}
+                        {keyCount > 1
+                          ? lang === 'fa'
+                            ? `${keyCount} کلید · ظرفیت ${keyCount}×`
+                            : `${keyCount} Keys · ${keyCount}× Pool`
+                          : isSet
+                            ? lang === 'fa'
+                              ? '۱ کلید فعال'
+                              : '1 Key Active'
+                            : 'Not Set'}
                       </span>
                     </div>
 
@@ -892,7 +951,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                     <div className="flex items-center justify-between gap-2 pt-1">
                       <code className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px] font-mono-code text-[var(--text-secondary)] truncate">
-                        npx wrangler secret put {secretName}
+                        {secretName} / {secretName}_2 …
                       </code>
                       <a
                         href={preset.keyUrl}
@@ -1071,7 +1130,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       {FREE_BUDGETS.map((prov) => {
-                        const isActive = Boolean(proxyStatus.providers[prov.id]);
+                        const keyCount =
+                          proxyStatus.poolCounts?.[prov.id] ||
+                          (proxyStatus.providers[prov.id] ? 1 : 0);
+                        const isActive = keyCount > 0;
+                        const effectiveReqCap = prov.dailyReqCap * Math.max(1, keyCount);
+                        const effectiveTokenCap = prov.dailyTokenCap * Math.max(1, keyCount);
                         const provToday = sharedLogs.filter(
                           (l) => l.provider === prov.id && l.date === todayStr
                         );
@@ -1082,8 +1146,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         const toksToday = provToday.reduce((s, l) => s + l.totalTokens, 0);
                         const toksMonth = provMonth.reduce((s, l) => s + l.totalTokens, 0);
 
-                        const reqPct = Math.min(100, Math.round((reqsToday / prov.dailyReqCap) * 100));
-                        const tokPct = Math.min(100, Math.round((toksToday / prov.dailyTokenCap) * 100));
+                        const reqPct = Math.min(100, Math.round((reqsToday / effectiveReqCap) * 100));
+                        const tokPct = Math.min(100, Math.round((toksToday / effectiveTokenCap) * 100));
                         const maxPct = Math.max(reqPct, tokPct);
                         const remainPct = Math.max(0, 100 - maxPct);
 
@@ -1094,8 +1158,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           >
                             <div className="flex items-center justify-between gap-2">
                               <div>
-                                <div className="text-sm font-semibold text-[var(--text-primary)]">
-                                  {prov.name}
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-sm font-semibold text-[var(--text-primary)]">
+                                    {prov.name}
+                                  </span>
+                                  {keyCount > 1 && (
+                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[var(--accent)]/12 text-[var(--accent)]">
+                                      {keyCount}× Pool
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="text-[11px] text-[var(--text-secondary)]">
                                   {lang === 'fa' ? 'ماه جاری:' : 'This month:'}{' '}
@@ -1131,7 +1202,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               <div className="flex justify-between text-[var(--text-secondary)]">
                                 <span>{lang === 'fa' ? 'درخواست‌های امروز:' : 'Requests today:'}</span>
                                 <span className="font-mono-code text-[var(--text-primary)]">
-                                  {reqsToday.toLocaleString()} / {prov.dailyReqCap.toLocaleString()}
+                                  {reqsToday.toLocaleString()} / {effectiveReqCap.toLocaleString()}
                                 </span>
                               </div>
                               <div className="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
@@ -1144,7 +1215,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               <div className="flex justify-between text-[var(--text-secondary)] pt-1">
                                 <span>{lang === 'fa' ? 'توکن‌های امروز:' : 'Tokens today:'}</span>
                                 <span className="font-mono-code text-[var(--text-primary)]">
-                                  {formatTokensCompact(toksToday)} / {formatTokensCompact(prov.dailyTokenCap)}
+                                  {formatTokensCompact(toksToday)} / {formatTokensCompact(effectiveTokenCap)}
                                 </span>
                               </div>
                               <div className="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">

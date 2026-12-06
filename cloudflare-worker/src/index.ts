@@ -30,6 +30,8 @@ export interface Env {
   TAVILY_API_KEY?: string;
   BRAVE_SEARCH_API_KEY?: string;
   SERPER_API_KEY?: string;
+  // Dynamic numbered pool slots (e.g. GEMINI_API_KEY_2 .. GEMINI_API_KEY_15, GROQ_API_KEY_2, etc.)
+  [key: string]: string | undefined;
 }
 
 interface WebSearchResult {
@@ -853,32 +855,94 @@ async function fetchApprovedMember(
 // =============================================================================
 
 /**
- * Multi-Key Pool: supports either a single API key OR comma-separated keys (key1,key2,key3)
- * with round-robin starting offset and automatic next-key failover on 429/402/5xx!
+ * Multi-Account Key Pool with Round-Robin Rotation & Smart 429/402 Cooldown:
+ * Supports BOTH:
+ *  1) Comma- or newline-separated keys in the primary secret: `GEMINI_API_KEY="key1,key2,key3"`
+ *  2) Numbered Cloudflare Worker variables from `_2` to `_15`: `GEMINI_API_KEY_2`, `GEMINI_API_KEY_3`, etc.
+ * Automatically cools down rate-limited keys so healthy keys in the pool always answer first!
  */
+const keyCooldownUntil = new Map<string, number>();
+const providerRoundRobin = new Map<string, number>();
+
+function keyFingerprint(provider: string, key: string): string {
+  return `${provider}:${key.slice(0, 6)}:${key.slice(-6)}:${key.length}`;
+}
+
+function markKeyCooldown(provider: string, key: string, status: number, errText: string): void {
+  const isHardExhausted =
+    status === 402 ||
+    status === 403 ||
+    /quota|billing|credit|exceeded your current quota/i.test(errText);
+  const ttlMs = isHardExhausted ? 5 * 60_000 : 65_000;
+  keyCooldownUntil.set(keyFingerprint(provider, key), Date.now() + ttlMs);
+}
+
+function collectPoolKeysByEnvPrefix(env: Env, envPrefix: string): string[] {
+  const rawValues: string[] = [];
+  const primary = env[envPrefix];
+  if (typeof primary === 'string' && primary.trim()) rawValues.push(primary);
+
+  for (let i = 2; i <= 15; i++) {
+    const extra = env[`${envPrefix}_${i}`];
+    if (typeof extra === 'string' && extra.trim()) rawValues.push(extra);
+  }
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawValues) {
+    for (const part of raw.split(/[,\n\r]+/)) {
+      const k = part.trim();
+      if (!k || k.toLowerCase() === 'none' || k.toLowerCase() === 'disabled') continue;
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(k);
+      }
+    }
+  }
+  return out;
+}
+
+const PROVIDER_ENV_PREFIX: Partial<Record<ProviderId, string>> = {
+  gemini: 'GEMINI_API_KEY',
+  groq: 'GROQ_API_KEY',
+  cerebras: 'CEREBRAS_API_KEY',
+  openrouter: 'OPENROUTER_API_KEY',
+  mistral: 'MISTRAL_API_KEY',
+  nvidia: 'NVIDIA_API_KEY',
+  huggingface: 'HUGGINGFACE_API_KEY',
+  cohere: 'COHERE_API_KEY',
+  openai: 'OPENAI_API_KEY',
+  anthropic: 'ANTHROPIC_API_KEY',
+};
+
 function getSecretKeys(env: Env, provider: ProviderId): string[] {
-  const map: Partial<Record<ProviderId, string | undefined>> = {
-    gemini: env.GEMINI_API_KEY,
-    groq: env.GROQ_API_KEY,
-    cerebras: env.CEREBRAS_API_KEY,
-    openrouter: env.OPENROUTER_API_KEY,
-    mistral: env.MISTRAL_API_KEY,
-    nvidia: env.NVIDIA_API_KEY,
-    huggingface: env.HUGGINGFACE_API_KEY,
-    cohere: env.COHERE_API_KEY,
-    openai: env.OPENAI_API_KEY,
-    anthropic: env.ANTHROPIC_API_KEY,
-  };
-  const raw = (map[provider] || '').trim();
-  if (!raw || raw.toLowerCase() === 'none' || raw.toLowerCase() === 'disabled') return [];
-  const keys = raw
-    .split(',')
-    .map((k) => k.trim())
-    .filter((k) => k && k.toLowerCase() !== 'none' && k.toLowerCase() !== 'disabled');
+  const prefix = PROVIDER_ENV_PREFIX[provider];
+  if (!prefix) return [];
+  const keys = collectPoolKeysByEnvPrefix(env, prefix);
   if (keys.length <= 1) return keys;
-  // Rotate starting key across requests for balanced quota usage
-  const start = Math.floor(Date.now() / 1000) % keys.length;
-  return [...keys.slice(start), ...keys.slice(0, start)];
+
+  // Partition into healthy keys vs. keys currently in cooldown
+  const now = Date.now();
+  const healthy: string[] = [];
+  const cooling: string[] = [];
+  for (const k of keys) {
+    const until = keyCooldownUntil.get(keyFingerprint(provider, k)) || 0;
+    if (until > now) cooling.push(k);
+    else healthy.push(k);
+  }
+
+  // Round-robin rotation across healthy keys so all accounts share load evenly
+  const orderedHealthy =
+    healthy.length > 1
+      ? (() => {
+          const next = (providerRoundRobin.get(provider) || 0) % healthy.length;
+          providerRoundRobin.set(provider, next + 1);
+          return [...healthy.slice(next), ...healthy.slice(0, next)];
+        })()
+      : healthy;
+
+  // Always try healthy keys first; keep cooling keys at the end as last-resort fallback
+  return [...orderedHealthy, ...cooling];
 }
 
 function getSecretKey(env: Env, provider: ProviderId): string {
@@ -886,21 +950,20 @@ function getSecretKey(env: Env, provider: ProviderId): string {
 }
 
 function getConfiguredProviders(env: Env): Partial<Record<ProviderId, boolean>> {
-  const providers: ProviderId[] = [
-    'gemini',
-    'groq',
-    'cerebras',
-    'openrouter',
-    'mistral',
-    'nvidia',
-    'huggingface',
-    'cohere',
-    'openai',
-    'anthropic',
-  ];
+  const providers = Object.keys(PROVIDER_ENV_PREFIX) as ProviderId[];
   const result: Partial<Record<ProviderId, boolean>> = {};
   for (const p of providers) result[p] = Boolean(getSecretKey(env, p));
   return result;
+}
+
+function getProviderPoolCounts(env: Env): Partial<Record<ProviderId, number>> {
+  const providers = Object.keys(PROVIDER_ENV_PREFIX) as ProviderId[];
+  const counts: Partial<Record<ProviderId, number>> = {};
+  for (const p of providers) {
+    const prefix = PROVIDER_ENV_PREFIX[p]!;
+    counts[p] = collectPoolKeysByEnvPrefix(env, prefix).length;
+  }
+  return counts;
 }
 
 const MODELS_ENDPOINTS: Partial<Record<ProviderId, string>> = {
@@ -1264,6 +1327,7 @@ export default {
         {
           ok: true,
           providers: getConfiguredProviders(env),
+          poolCounts: getProviderPoolCounts(env),
           webSearchProvider,
         },
         200,
@@ -1468,6 +1532,9 @@ export default {
 
         const errText = await upstream.text().catch(() => '');
         lastError = errText.slice(0, 240) || `Provider ${c.provider} returned HTTP ${upstream.status}`;
+        if (upstream.status === 429 || upstream.status === 402 || upstream.status === 403) {
+          markKeyCooldown(c.provider, apiKey, upstream.status, errText);
+        }
         const retryable =
           upstream.status === 402 ||
           upstream.status === 403 ||

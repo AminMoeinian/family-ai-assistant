@@ -900,10 +900,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               {/* Personal Provider Keys */}
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                    My Personal Free Provider Keys
-                  </h3>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                      My Personal Provider Keys
+                    </h3>
+                    <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                      {lang === 'fa'
+                        ? 'می‌توانید چند کلید را با ویرگول (key1,key2) وارد کنید تا خودکار بین آن‌ها چرخش انجام شود.'
+                        : 'Tip: Separate multiple keys with commas (key1,key2) for automatic rotation & higher quota.'}
+                    </p>
+                  </div>
                   <button
                     type="button"
                     disabled={savingAi}
