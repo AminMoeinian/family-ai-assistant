@@ -116,7 +116,7 @@ function parseUserProfile(uid: string, data: Record<string, unknown>): UserProfi
     role: data.role === 'admin' ? 'admin' : 'user',
     status:
       data.status === 'approved' || data.status === 'suspended' ? data.status : 'pending',
-    dailyLimit: typeof data.dailyLimit === 'number' ? data.dailyLimit : 30,
+    dailyLimit: typeof data.dailyLimit === 'number' ? data.dailyLimit : 300,
     dailyUsage: {
       date: typeof usage.date === 'string' ? usage.date : todayUtc(),
       count: typeof usage.count === 'number' ? usage.count : 0,
@@ -223,7 +223,7 @@ export async function ensureUserProfileExists(
       photoURL: (user.photoURL || '').slice(0, 500),
       role: 'user',
       status: 'pending',
-      dailyLimit: 30,
+      dailyLimit: 300,
       dailyUsage: { date: todayUtc(), count: 0 },
       memoryEnabled: true,
       createdAt: serverTimestamp(),

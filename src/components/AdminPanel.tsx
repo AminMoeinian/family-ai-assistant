@@ -162,6 +162,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const handleBulkLimit = async (limit: number) => {
+    const targets = users.filter((u) => u.role !== 'admin' && u.dailyLimit !== limit);
+    if (targets.length === 0) {
+      showNotice('ok', `Everyone is already at ${limit} messages/day.`);
+      return;
+    }
+    setBulkBusy(true);
+    try {
+      for (const u of targets) {
+        await adminUpdateUser(u.uid, { dailyLimit: limit });
+      }
+      showNotice('ok', `Daily limit set to ${limit} messages/day for ${targets.length} family member(s).`);
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Failed to update limits.');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   const handleDeleteUser = async (user: UserProfile) => {
     if (user.uid === currentAdmin.uid) return;
     if (!confirm(`Permanently delete ${user.displayName} (${user.email}) and all their chats?`)) {
@@ -408,6 +428,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <p className="text-xs text-[var(--text-secondary)]">
                 Approve family members and tune daily quotas to protect API budgets.
               </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-[var(--text-secondary)]">Set everyone to:</span>
+                {[100, 300, 600].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => void handleBulkLimit(n)}
+                    className="px-3 py-1.5 rounded-xl text-xs font-medium border bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
+                  >
+                    {n} / day
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Users List */}

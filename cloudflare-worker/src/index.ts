@@ -1004,7 +1004,7 @@ async function fetchApprovedMember(
 
   const status = (f.status?.stringValue || 'pending') as VerifiedMember['status'];
   const role = f.role?.stringValue === 'admin' ? 'admin' : 'user';
-  const dailyLimit = Number(f.dailyLimit?.integerValue ?? 30);
+  const dailyLimit = Number(f.dailyLimit?.integerValue ?? 300);
   const dailyUsageDate = f.dailyUsage?.mapValue?.fields?.date?.stringValue || '';
   const dailyUsageCount = Number(f.dailyUsage?.mapValue?.fields?.count?.integerValue ?? 0);
 

@@ -553,7 +553,7 @@ export const App: React.FC = () => {
             displayName: authUser.displayName || 'Family Member',
             role: 'user',
             status: 'pending',
-            dailyLimit: 30,
+            dailyLimit: 300,
             dailyUsage: { date: new Date().toISOString().slice(0, 10), count: 0 },
             memoryEnabled: true,
             createdAtMs: Date.now(),
