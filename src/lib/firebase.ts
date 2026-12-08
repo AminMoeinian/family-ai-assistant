@@ -197,40 +197,87 @@ export async function signOutUser(): Promise<void> {
   if (auth) await signOut(auth);
 }
 
+// Per-UID in-flight deduplication so concurrent calls from `onAuthStateChanged` (App.tsx)
+// and `signUpWithEmail` / `signInWithGoogle` never race to double-create `users/{uid}`
+// (which would hit Firestore's immutable `createdAt` update rule and throw permission-denied!).
+const ensuringProfileByUid = new Map<string, Promise<void>>();
+
 /**
  * Automatically creates `users/{uid}` with `role: "user"` and `status: "pending"`
- * on first sign-up / Google Sign-In. Existing users only update `lastLoginAt`.
+ * on first sign-up / Google Sign-In. Existing users only update `lastLoginAt` (and displayName if requested).
  */
 export async function ensureUserProfileExists(
   user: User,
   overrideDisplayName?: string
 ): Promise<void> {
-  const firestore = requireDb();
-  const ref = doc(firestore, 'users', user.uid);
-  const snap = await getDoc(ref);
+  const inFlight = ensuringProfileByUid.get(user.uid);
+  if (inFlight) {
+    await inFlight.catch(() => {});
+    if (overrideDisplayName?.trim()) {
+      const firestore = requireDb();
+      const ref = doc(firestore, 'users', user.uid);
+      await updateDoc(ref, {
+        displayName: overrideDisplayName.trim().slice(0, 100),
+        lastLoginAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+    return;
+  }
 
-  if (!snap.exists()) {
-    const cleanName = (
-      overrideDisplayName ||
-      user.displayName ||
-      user.email?.split('@')[0] ||
-      'Family Member'
-    ).slice(0, 100);
+  const run = (async () => {
+    const firestore = requireDb();
+    const ref = doc(firestore, 'users', user.uid);
+    const snap = await getDoc(ref);
 
-    await setDoc(ref, {
-      email: (user.email || '').slice(0, 200),
-      displayName: cleanName,
-      photoURL: (user.photoURL || '').slice(0, 500),
-      role: 'user',
-      status: 'pending',
-      dailyLimit: 300,
-      dailyUsage: { date: todayUtc(), count: 0 },
-      memoryEnabled: true,
-      createdAt: serverTimestamp(),
-      lastLoginAt: serverTimestamp(),
-    });
-  } else {
-    await updateDoc(ref, { lastLoginAt: serverTimestamp() }).catch(() => {});
+    if (!snap.exists()) {
+      const cleanName = (
+        overrideDisplayName ||
+        user.displayName ||
+        user.email?.split('@')[0] ||
+        'Family Member'
+      ).slice(0, 100);
+
+      try {
+        await setDoc(ref, {
+          email: (user.email || '').slice(0, 200),
+          displayName: cleanName,
+          photoURL: (user.photoURL || '').slice(0, 500),
+          role: 'user',
+          status: 'pending',
+          dailyLimit: 300,
+          dailyUsage: { date: todayUtc(), count: 0 },
+          memoryEnabled: true,
+          createdAt: serverTimestamp(),
+          lastLoginAt: serverTimestamp(),
+        });
+      } catch (err) {
+        // If another tab/listener created the doc milliseconds earlier, recover cleanly
+        const recheck = await getDoc(ref).catch(() => null);
+        if (recheck && recheck.exists()) {
+          if (overrideDisplayName?.trim()) {
+            await updateDoc(ref, {
+              displayName: overrideDisplayName.trim().slice(0, 100),
+              lastLoginAt: serverTimestamp(),
+            }).catch(() => {});
+          }
+          return;
+        }
+        throw err;
+      }
+    } else {
+      const updates: Record<string, unknown> = { lastLoginAt: serverTimestamp() };
+      if (overrideDisplayName?.trim()) {
+        updates.displayName = overrideDisplayName.trim().slice(0, 100);
+      }
+      await updateDoc(ref, updates).catch(() => {});
+    }
+  })();
+
+  ensuringProfileByUid.set(user.uid, run);
+  try {
+    await run;
+  } finally {
+    ensuringProfileByUid.delete(user.uid);
   }
 }
 
