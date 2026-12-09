@@ -40,6 +40,8 @@ import type {
 } from '../types';
 import { ModelSelector } from './ModelSelector';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { SkillsModal } from './SkillsModal';
+import type { HearthSkill } from '../lib/skills';
 import { useI18n } from '../i18n';
 import { parseChatAttachment } from '../lib/fileParser';
 import { loadMediaFromVault } from '../lib/mediaVault';
@@ -73,6 +75,11 @@ interface ChatViewProps {
   onEditMessage?: (messageIndex: number, newContent: string) => void;
   onStopStreaming: () => void;
   onRegenerate: () => void;
+  skills: HearthSkill[];
+  activeSkillId: string | null;
+  onSelectSkill: (skillId: string | null) => void;
+  onSaveCustomSkill: (skill: HearthSkill) => void;
+  onDeleteCustomSkill: (skillId: string) => void;
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
@@ -103,7 +110,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onEditMessage,
   onStopStreaming,
   onRegenerate,
+  skills,
+  activeSkillId,
+  onSelectSkill,
+  onSaveCustomSkill,
+  onDeleteCustomSkill,
 }) => {
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  const activeSkill = skills.find((s) => s.id === activeSkillId) || null;
   const { lang, toggleLang, t } = useI18n();
   const [input, setInput] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
@@ -1189,6 +1203,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 {isListening ? <MicOff className="w-[18px] h-[18px]" /> : <Mic className="w-[18px] h-[18px]" />}
               </button>
 
+              {/* Editable Skills Picker */}
+              <button
+                type="button"
+                onClick={() => setSkillsOpen(true)}
+                className={`inline-flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-full sm:rounded-xl text-xs font-medium border active:scale-95 transition-all cursor-pointer shrink-0 ${
+                  activeSkill
+                    ? 'bg-[var(--accent-soft)] border-[var(--accent)]/40 text-[var(--accent)]'
+                    : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                }`}
+                title={lang === 'fa' ? 'مهارت‌های تخصصی (Skills)' : 'Specialized AI Skills'}
+              >
+                <Sparkles className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                <span className="hidden sm:inline max-w-[110px] truncate">
+                  {activeSkill
+                    ? `${activeSkill.emoji} ${lang === 'fa' ? activeSkill.nameFa : activeSkill.nameEn}`
+                    : lang === 'fa'
+                      ? 'مهارت‌ها'
+                      : 'Skills'}
+                </span>
+              </button>
+
               {/* Mobile Compact Effort Cycle Pill (1-tap cycle: Fast → Balanced → Deep) */}
               <button
                 type="button"
@@ -1271,6 +1306,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </form>
       </div>
+
+      {skillsOpen && (
+        <SkillsModal
+          lang={lang}
+          skills={skills}
+          activeSkillId={activeSkillId}
+          onSelectSkill={onSelectSkill}
+          onSaveCustomSkill={onSaveCustomSkill}
+          onDeleteCustomSkill={onDeleteCustomSkill}
+          onClose={() => setSkillsOpen(false)}
+        />
+      )}
     </div>
   );
 };

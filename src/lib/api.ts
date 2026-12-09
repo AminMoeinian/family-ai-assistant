@@ -329,6 +329,7 @@ export interface StreamChatParams {
   profile: UserProfile;
   project?: ProjectItem | null;
   memories?: UserMemory[];
+  activeSkillInstructions?: string;
   sharedProviders: SharedProvidersConfig;
   userAiSettings: UserAiSettings;
   signal?: AbortSignal;
@@ -366,6 +367,7 @@ function buildSystemPrompt(opts: {
   project?: ProjectItem | null;
   memories?: UserMemory[];
   includeMemories: boolean;
+  activeSkillInstructions?: string;
 }): string {
   const sections: string[] = [
     `You are Hearth AI, a sharp, warm, accurate, and highly capable AI assistant. Current date: ${formatCurrentDateContext()}.
@@ -400,6 +402,12 @@ Core guidelines:
 
   if (cleanProjectInstructions) {
     sections.push(`### Project / Agent Custom Instructions\n${cleanProjectInstructions}`);
+  }
+
+  if (opts.activeSkillInstructions?.trim()) {
+    sections.push(
+      `### Active Specialized Skill Instructions\nFollow this active skill carefully for this response:\n${opts.activeSkillInstructions.trim().slice(0, 4000)}`
+    );
   }
 
   if (opts.project?.contextFiles && opts.project.contextFiles.length > 0) {
@@ -843,6 +851,7 @@ export async function streamChatCompletion(params: StreamChatParams): Promise<St
     project: params.project,
     memories: params.memories,
     includeMemories: params.profile.memoryEnabled,
+    activeSkillInstructions: params.activeSkillInstructions,
   });
 
   const buildFallbackUsage = (text: string, usedPersonalKey: boolean): TokenUsage => {

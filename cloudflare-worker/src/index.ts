@@ -102,6 +102,111 @@ async function fetchWithTimeout(
   }
 }
 
+function isSafePublicUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.localhost')) {
+      return false;
+    }
+    if (host.includes(':')) return false; // block IPv6 literals
+    // Block raw private/link-local/loopback IPv4 ranges (SSRF guard)
+    const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (ipv4) {
+      const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+      if (
+        a === 0 ||
+        a === 10 ||
+        a === 127 ||
+        (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168) ||
+        (a === 100 && b >= 64 && b <= 127)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function extractPublicUrls(text: string): string[] {
+  const matches = text.match(/https?:\/\/[^\s<>()\[\]"'`]+/gi) || [];
+  const cleaned = matches
+    .map((m) => m.replace(/[.,;:!?؟،)]+$/, ''))
+    .filter((u) => isSafePublicUrl(u));
+  return Array.from(new Set(cleaned)).slice(0, 2);
+}
+
+async function fetchReadablePage(url: string): Promise<{ url: string; title: string; text: string } | null> {
+  if (!isSafePublicUrl(url)) return null;
+  try {
+    const res = await fetchWithTimeout(
+      url,
+      {
+        redirect: 'follow',
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5',
+          'Accept-Language': 'fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7',
+        },
+      },
+      4500
+    );
+    if (!res.ok) return null;
+    if (!isSafePublicUrl(res.url || url)) return null;
+
+    const ct = (res.headers.get('Content-Type') || '').toLowerCase();
+    if (
+      ct &&
+      !ct.includes('text/') &&
+      !ct.includes('json') &&
+      !ct.includes('xml') &&
+      !ct.includes('xhtml')
+    ) {
+      return null;
+    }
+
+    const raw = (await res.text()).slice(0, 260_000);
+    if (ct.includes('json') || ct.includes('text/plain')) {
+      return { url: res.url || url, title: new URL(url).hostname, text: raw.slice(0, 7000).trim() };
+    }
+
+    const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(raw);
+    const descMatch =
+      /<meta[^>]+name=["']description["'][^>]+content=["']([\s\S]*?)["'][^>]*>/i.exec(raw) ||
+      /<meta[^>]+content=["']([\s\S]*?)["'][^>]+name=["']description["'][^>]*>/i.exec(raw);
+    const title = titleMatch ? decodeHtmlEntities(titleMatch[1]).slice(0, 160) : new URL(url).hostname;
+    const desc = descMatch ? decodeHtmlEntities(descMatch[1]).slice(0, 320) : '';
+
+    const stripped = raw
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+      .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
+      .replace(/<footer[\s\S]*?<\/footer>/gi, ' ')
+      .replace(/<(p|div|h[1-6]|li|tr|br)\b[^>]*>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ');
+
+    const cleanedText = decodeHtmlEntities(stripped)
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+      .slice(0, 7000);
+
+    const finalBody = desc ? `Description: ${desc}\n\n${cleanedText}` : cleanedText;
+    if (finalBody.length < 40) return null;
+    return { url: res.url || url, title, text: finalBody };
+  } catch {
+    return null;
+  }
+}
+
 async function searchBraveHtml(query: string): Promise<WebSearchResult[]> {
   try {
     const res = await fetchWithTimeout(
@@ -1764,11 +1869,31 @@ export default {
       effectiveSearchMode === 'on' ||
       (effectiveSearchMode === 'auto' && shouldAutoWebSearch(body.messages, env));
 
-    // Real Live Web Search Grounding (works 100% free across ALL models — Gemini, Groq, OpenRouter, etc.!)
+    // Real Live Web Search Grounding + Direct URL Page Reader (works 100% free across ALL models!)
     let effectiveSystemPrompt = (body.systemPrompt || '').slice(0, 40000);
     let useNativeGeminiGoogleSearch = false;
     let didWebSearch = false;
-    if (shouldRunWebSearch) {
+
+    const lastUserMsg = [...body.messages].reverse().find((m) => m.role === 'user');
+    const lastUserText = (lastUserMsg?.content || '').trim();
+    const detectedUrls = effectiveSearchMode !== 'off' ? extractPublicUrls(lastUserText) : [];
+    if (detectedUrls.length > 0) {
+      const fetchedPages = (await Promise.all(detectedUrls.map((u) => fetchReadablePage(u)))).filter(
+        (p): p is { url: string; title: string; text: string } => Boolean(p)
+      );
+      if (fetchedPages.length > 0) {
+        didWebSearch = true;
+        const pagesBlock = fetchedPages
+          .map(
+            (p, idx) =>
+              `[Page ${idx + 1}] ${p.title}\nURL: ${p.url}\nExtracted Content:\n${p.text}`
+          )
+          .join('\n\n---\n\n');
+        effectiveSystemPrompt += `\n\n### Live Fetched Web Page Content (Read Directly From User's Link)\n${pagesBlock}\n\n### Page Reading Rules\n- Use the extracted page content above directly to answer, summarize, translate, or analyze the user's link accurately.\n- Cite the page with a clickable Markdown link [Title](URL).`;
+      }
+    }
+
+    if (shouldRunWebSearch && !didWebSearch) {
       const lastUser = [...body.messages].reverse().find((m) => m.role === 'user');
       const rawQuery = (lastUser?.content || '').trim();
       const searchOut = rawQuery

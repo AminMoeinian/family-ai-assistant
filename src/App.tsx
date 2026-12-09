@@ -41,6 +41,12 @@ import {
 import { streamChatCompletion, triggerMemoryExtraction } from './lib/api';
 import { saveMediaToVault } from './lib/mediaVault';
 import { DEFAULT_MODELS } from './lib/defaultModels';
+import {
+  BUILTIN_SKILLS,
+  loadCustomSkills,
+  saveCustomSkills,
+  type HearthSkill,
+} from './lib/skills';
 import { AuthView } from './components/AuthView';
 import { PendingApprovalView } from './components/PendingApprovalView';
 import { Sidebar } from './components/Sidebar';
@@ -149,6 +155,46 @@ export const App: React.FC = () => {
 
   const [view, setView] = useState<'chat' | 'admin' | 'usage' | 'cowork' | 'guide'>(initialRoute.view);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [customSkills, setCustomSkills] = useState<HearthSkill[]>([]);
+  const [activeSkillId, setActiveSkillId] = useState<string | null>(null);
+
+  const allSkills = useMemo(
+    () => [...BUILTIN_SKILLS, ...customSkills],
+    [customSkills]
+  );
+  const activeSkill = useMemo(
+    () => allSkills.find((s) => s.id === activeSkillId) || null,
+    [allSkills, activeSkillId]
+  );
+
+  useEffect(() => {
+    if (!authUser) {
+      setCustomSkills([]);
+      setActiveSkillId(null);
+      return;
+    }
+    setCustomSkills(loadCustomSkills(authUser.uid));
+  }, [authUser]);
+
+  const handleSaveCustomSkill = (skill: HearthSkill) => {
+    if (!authUser) return;
+    setCustomSkills((prev) => {
+      const exists = prev.some((s) => s.id === skill.id);
+      const next = exists ? prev.map((s) => (s.id === skill.id ? skill : s)) : [...prev, skill];
+      saveCustomSkills(authUser.uid, next);
+      return next;
+    });
+  };
+
+  const handleDeleteCustomSkill = (skillId: string) => {
+    if (!authUser) return;
+    setCustomSkills((prev) => {
+      const next = prev.filter((s) => s.id !== skillId);
+      saveCustomSkills(authUser.uid, next);
+      return next;
+    });
+    if (activeSkillId === skillId) setActiveSkillId(null);
+  };
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<'memory' | 'models' | 'general'>('memory');
   const [projectModalState, setProjectModalState] = useState<{
@@ -339,6 +385,7 @@ export const App: React.FC = () => {
         profile,
         project: targetProject,
         memories,
+        activeSkillInstructions: activeSkill?.instructions,
         sharedProviders,
         userAiSettings,
         signal: controller.signal,
@@ -770,6 +817,11 @@ export const App: React.FC = () => {
           onEditMessage={handleEditMessage}
           onStopStreaming={handleStopStreaming}
           onRegenerate={handleRegenerate}
+          skills={allSkills}
+          activeSkillId={activeSkillId}
+          onSelectSkill={setActiveSkillId}
+          onSaveCustomSkill={handleSaveCustomSkill}
+          onDeleteCustomSkill={handleDeleteCustomSkill}
         />
       )}
 
