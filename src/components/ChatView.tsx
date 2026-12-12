@@ -29,6 +29,8 @@ import {
   Pencil,
   BookOpen,
   SquarePen,
+  Clock,
+  Zap,
 } from 'lucide-react';
 import type {
   ChatAttachment,
@@ -118,7 +120,37 @@ export const ChatView: React.FC<ChatViewProps> = ({
 }) => {
   const [skillsOpen, setSkillsOpen] = useState(false);
   const activeSkill = skills.find((s) => s.id === activeSkillId) || null;
+  const [clockNow, setClockNow] = useState(() => new Date());
+
+  useEffect(() => {
+    const id = setInterval(() => setClockNow(new Date()), 15_000);
+    return () => clearInterval(id);
+  }, []);
+
+  const todayUtcStr = new Date().toISOString().slice(0, 10);
+  const usedTodayCount =
+    profile.dailyUsage.date === todayUtcStr ? profile.dailyUsage.count : 0;
+
+  let lastAssistantUsage: { inputTokens: number; outputTokens: number; totalTokens: number } | null =
+    null;
+  let chatTotalTokens = 0;
+  for (const m of messages) {
+    if (m.role === 'assistant' && m.usage && m.usage.totalTokens > 0) {
+      chatTotalTokens += m.usage.totalTokens;
+      lastAssistantUsage = m.usage;
+    }
+  }
+
   const { lang, toggleLang, t } = useI18n();
+  const formattedClock = clockNow.toLocaleTimeString(lang === 'fa' ? 'fa-IR' : 'en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  const formattedDateTooltip = clockNow.toLocaleDateString(
+    lang === 'fa' ? 'fa-IR-u-ca-persian' : 'en-US',
+    { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' }
+  );
   const [input, setInput] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
   const [attaching, setAttaching] = useState(false);
@@ -1305,6 +1337,56 @@ export const ChatView: React.FC<ChatViewProps> = ({
             )}
           </div>
         </form>
+
+        {/* Subtle Live Clock & Per-Request Usage Status Strip */}
+        <div className="max-w-3xl mx-auto mt-1.5 px-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[var(--text-secondary)]">
+          <span
+            className="inline-flex items-center gap-1.5 font-mono-code tabular-nums"
+            title={formattedDateTooltip}
+          >
+            <Clock className="w-3 h-3 text-[var(--accent)]/80" />
+            <span>{formattedClock}</span>
+          </span>
+
+          <div className="inline-flex items-center flex-wrap gap-x-2.5 gap-y-0.5 font-mono-code tabular-nums">
+            {isStreaming ? (
+              <span className="inline-flex items-center gap-1 text-[var(--accent)] animate-pulse font-sans">
+                <Zap className="w-3 h-3" />
+                {lang === 'fa' ? 'در حال محاسبه مصرف…' : 'Tracking usage…'}
+              </span>
+            ) : lastAssistantUsage ? (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--accent-soft)]/70 text-[var(--accent)]"
+                title={`Input: ${lastAssistantUsage.inputTokens.toLocaleString()} · Output: ${lastAssistantUsage.outputTokens.toLocaleString()}`}
+              >
+                <Zap className="w-3 h-3" />
+                <span>
+                  {lang === 'fa'
+                    ? `آخرین: +${lastAssistantUsage.totalTokens.toLocaleString()} توکن`
+                    : `Last: +${lastAssistantUsage.totalTokens.toLocaleString()} tok`}
+                </span>
+              </span>
+            ) : null}
+
+            {chatTotalTokens > 0 && (
+              <span className="hidden sm:inline opacity-80">
+                {lang === 'fa'
+                  ? `کل چت: ${chatTotalTokens.toLocaleString()}`
+                  : `Chat: ${chatTotalTokens.toLocaleString()} tok`}
+              </span>
+            )}
+
+            <span className="opacity-85">
+              {profile.role === 'admin'
+                ? lang === 'fa'
+                  ? `امروز: ${usedTodayCount} پیام`
+                  : `Today: ${usedTodayCount} msgs`
+                : lang === 'fa'
+                  ? `امروز: ${usedTodayCount}/${profile.dailyLimit}`
+                  : `Today: ${usedTodayCount}/${profile.dailyLimit}`}
+            </span>
+          </div>
+        </div>
       </div>
 
       {skillsOpen && (
