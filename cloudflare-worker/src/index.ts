@@ -30,6 +30,8 @@ export interface Env {
   TAVILY_API_KEY?: string;
   BRAVE_SEARCH_API_KEY?: string;
   SERPER_API_KEY?: string;
+  // Optional server-to-server secret for trusted sibling apps on the same Cloudflare account (e.g. SedaNote)
+  INTERNAL_APP_SECRET?: string;
   // Dynamic numbered pool slots (e.g. GEMINI_API_KEY_2 .. GEMINI_API_KEY_15, GROQ_API_KEY_2, etc.)
   [key: string]: string | undefined;
 }
@@ -1755,27 +1757,60 @@ export default {
       return jsonResponse({ error: 'Request payload too large (max 6 MB).' }, 413, cors);
     }
 
-    const authHeader = req.headers.get('Authorization') || '';
-    if (!authHeader.startsWith('Bearer ')) {
-      return jsonResponse({ error: 'Missing Authorization Bearer token.' }, 401, cors);
-    }
-    const idToken = authHeader.slice(7).trim();
+    const internalHeader = (req.headers.get('X-Internal-App-Secret') || '').trim();
+    const configuredInternalSecret = (env.INTERNAL_APP_SECRET || '').trim();
 
-    let verified: { uid: string; email: string };
-    try {
-      verified = await verifyFirebaseIdToken(idToken, env.FIREBASE_PROJECT_ID);
-    } catch (err) {
-      const msg = err instanceof Error && err.message === 'Token expired.' ? 'Token expired.' : 'Invalid or expired sign-in token. Please sign in again.';
-      return jsonResponse({ error: msg }, 401, cors);
-    }
+    let member: {
+      uid: string;
+      role: string;
+      status: string;
+      dailyLimit: number;
+      dailyUsageCount: number;
+      dailyUsageDate: string;
+    } | null = null;
 
-    const member = await fetchApprovedMember(env.FIREBASE_PROJECT_ID, verified.uid, idToken);
-    if (!member || member.status !== 'approved') {
-      return jsonResponse(
-        { error: 'Your account is not approved by the family administrator.' },
-        403,
-        cors
-      );
+    if (internalHeader) {
+      if (configuredInternalSecret.length < 32 || internalHeader.length !== configuredInternalSecret.length) {
+        return jsonResponse({ error: 'Unauthorized internal app credential.' }, 401, cors);
+      }
+      let diff = 0;
+      for (let i = 0; i < internalHeader.length; i += 1) {
+        diff |= internalHeader.charCodeAt(i) ^ configuredInternalSecret.charCodeAt(i);
+      }
+      if (diff !== 0) {
+        return jsonResponse({ error: 'Unauthorized internal app credential.' }, 401, cors);
+      }
+      member = {
+        uid: 'internal-sibling-app',
+        role: 'admin',
+        status: 'approved',
+        dailyLimit: 999999,
+        dailyUsageCount: 0,
+        dailyUsageDate: '',
+      };
+    } else {
+      const authHeader = req.headers.get('Authorization') || '';
+      if (!authHeader.startsWith('Bearer ')) {
+        return jsonResponse({ error: 'Missing Authorization Bearer token.' }, 401, cors);
+      }
+      const idToken = authHeader.slice(7).trim();
+
+      let verified: { uid: string; email: string };
+      try {
+        verified = await verifyFirebaseIdToken(idToken, env.FIREBASE_PROJECT_ID);
+      } catch (err) {
+        const msg = err instanceof Error && err.message === 'Token expired.' ? 'Token expired.' : 'Invalid or expired sign-in token. Please sign in again.';
+        return jsonResponse({ error: msg }, 401, cors);
+      }
+
+      member = await fetchApprovedMember(env.FIREBASE_PROJECT_ID, verified.uid, idToken);
+      if (!member || member.status !== 'approved') {
+        return jsonResponse(
+          { error: 'Your account is not approved by the family administrator.' },
+          403,
+          cors
+        );
+      }
     }
 
     if (member.role !== 'admin' && isBurstLimited(member.uid, 20)) {
