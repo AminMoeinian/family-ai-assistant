@@ -6,11 +6,14 @@ import {
   Download,
   KeyRound,
   MessageSquare,
+  RefreshCw,
+  Server,
   Sparkles,
   Users,
 } from 'lucide-react';
 import type { UsageLogEntry, UserProfile } from '../types';
 import { fetchFamilyUsageLogs } from '../lib/firebase';
+import { fetchProxyLiveUsage, type ProxyLiveUsageResponse } from '../lib/api';
 import { useI18n } from '../i18n';
 
 interface UsageReportViewProps {
@@ -39,6 +42,21 @@ export const UsageReportView: React.FC<UsageReportViewProps> = ({
   const [scope, setScope] = useState<'me' | 'family'>('me');
   const [familyLogs, setFamilyLogs] = useState<UsageLogEntry[]>([]);
   const [loadingFamily, setLoadingFamily] = useState(false);
+  const [proxyUsage, setProxyUsage] = useState<ProxyLiveUsageResponse | null>(null);
+  const [loadingProxyUsage, setLoadingProxyUsage] = useState(false);
+
+  const loadProxyUsage = () => {
+    if (!isAdmin) return;
+    setLoadingProxyUsage(true);
+    fetchProxyLiveUsage()
+      .then(setProxyUsage)
+      .finally(() => setLoadingProxyUsage(false));
+  };
+
+  useEffect(() => {
+    if (isAdmin) loadProxyUsage();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdmin]);
 
   useEffect(() => {
     if (!isAdmin || scope !== 'family' || allUsers.length === 0) return;
@@ -366,6 +384,131 @@ export const UsageReportView: React.FC<UsageReportViewProps> = ({
             </div>
           )}
         </section>
+
+        {/* Admin: Live Multi-App Shared Cloudflare Worker Usage (Hearth AI + SedaNote) */}
+        {isAdmin && (
+          <section className="p-5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Server className="w-4 h-4 text-[var(--accent)]" />
+                <div>
+                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                    {isFa
+                      ? 'مصرف زنده کل پروکسی اشتراکی (Hearth AI + صدانوت)'
+                      : 'Live Shared Proxy Usage (Hearth AI + SedaNote)'}
+                  </h2>
+                  <p className="text-[11px] text-[var(--text-secondary)]">
+                    {isFa
+                      ? 'شامل تمام درخواست‌های Hearth AI و اپ‌های متصل مثل SedaNote روی Cloudflare Worker امروز'
+                      : 'Tracks real-time Worker requests & tokens across Hearth AI and connected apps like SedaNote'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={loadingProxyUsage}
+                onClick={loadProxyUsage}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-canvas)] text-xs font-medium text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingProxyUsage ? 'animate-spin' : ''}`} />
+                {isFa ? 'بروزرسانی' : 'Refresh'}
+              </button>
+            </div>
+
+            {proxyUsage?.ok ? (
+              <div className="space-y-4">
+                {/* Per-App Summary Tiles */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {Object.keys(proxyUsage.byApp || {}).length === 0 ? (
+                    <div className="col-span-full text-xs text-[var(--text-secondary)] py-3">
+                      {isFa
+                        ? 'هنوز درخواستی در این چرخه ثبت نشده — به‌محض ارسال پیام از Hearth AI یا صدانوت اینجا نمایش داده می‌شود.'
+                        : 'No live requests recorded in this Worker cycle yet — send a request from Hearth AI or SedaNote to see live metrics.'}
+                    </div>
+                  ) : (
+                    Object.entries(proxyUsage.byApp || {}).map(([app, b]) => (
+                      <div
+                        key={app}
+                        className="p-3.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold text-[var(--text-primary)]">
+                            {app === 'sedanote'
+                              ? isFa
+                                ? '🎙️ صدانوت (SedaNote)'
+                                : '🎙️ SedaNote'
+                              : app === 'hearth-ai'
+                                ? '✨ Hearth AI'
+                                : app}
+                          </span>
+                          <span className="text-[11px] font-mono-code text-[var(--accent)]">
+                            {b.requests} {isFa ? 'درخواست' : 'req'}
+                          </span>
+                        </div>
+                        <div className="text-lg font-bold font-mono-code text-[var(--text-primary)]">
+                          {formatTokensCompact(b.totalTokens)}{' '}
+                          <span className="text-[11px] font-normal text-[var(--text-secondary)]">tok</span>
+                        </div>
+                        <div className="text-[10px] font-mono-code text-[var(--text-secondary)]">
+                          {formatTokensCompact(b.inputTokens)}↑ · {formatTokensCompact(b.outputTokens)}↓
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {/* Per-Model Breakdown (with App Badge) */}
+                {(proxyUsage.byModel?.length || 0) > 0 && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="border-b border-[var(--border-subtle)] text-[var(--text-secondary)] text-start">
+                          <th className="py-2 pe-3 text-start">{isFa ? 'اپ' : 'App'}</th>
+                          <th className="py-2 px-3 text-start">{isFa ? 'مدل / سرویس' : 'Model / Provider'}</th>
+                          <th className="py-2 px-3 text-start">{isFa ? 'درخواست' : 'Req'}</th>
+                          <th className="py-2 ps-3 text-start">{isFa ? 'توکن کل' : 'Total Tokens'}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-subtle)]">
+                        {proxyUsage.byModel!.map((m) => (
+                          <tr key={`${m.app}-${m.provider}-${m.modelId}`}>
+                            <td className="py-2 pe-3">
+                              <span
+                                className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                                  m.app === 'sedanote'
+                                    ? 'bg-purple-500/12 text-purple-700 dark:text-purple-300'
+                                    : 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                }`}
+                              >
+                                {m.app === 'sedanote' ? 'SedaNote' : m.app}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 font-mono-code text-[11px] text-[var(--text-primary)]">
+                              {m.modelId}{' '}
+                              <span className="text-[var(--text-secondary)]">({m.provider})</span>
+                            </td>
+                            <td className="py-2 px-3 font-mono-code">{m.requests}</td>
+                            <td className="py-2 ps-3 font-mono-code font-semibold">
+                              {m.totalTokens.toLocaleString()}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-[var(--text-secondary)]">
+                {loadingProxyUsage
+                  ? isFa
+                    ? 'در حال دریافت آمار زنده پروکسی…'
+                    : 'Loading live proxy metrics…'
+                  : proxyUsage?.error || ''}
+              </p>
+            )}
+          </section>
+        )}
 
         {/* Admin: Family Member Breakdown */}
         {isAdmin && scope === 'family' && (

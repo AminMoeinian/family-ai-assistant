@@ -95,6 +95,49 @@ export async function fetchProxyStatus(): Promise<{
   }
 }
 
+export interface ProxyUsageBucket {
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
+export interface ProxyLiveUsageResponse {
+  ok: boolean;
+  date?: string;
+  startedAt?: string;
+  byApp?: Record<string, ProxyUsageBucket>;
+  byProvider?: Record<string, ProxyUsageBucket>;
+  byModel?: Array<ProxyUsageBucket & { app: string; provider: string; modelId: string }>;
+  recentCalls?: Array<{
+    ts: number;
+    app: string;
+    provider: string;
+    modelId: string;
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    estimated: boolean;
+  }>;
+  error?: string;
+}
+
+export async function fetchProxyLiveUsage(): Promise<ProxyLiveUsageResponse> {
+  const url = getProxyBaseUrl();
+  const user = auth?.currentUser;
+  if (!url || !user) return { ok: false, error: 'Not signed in or proxy not configured.' };
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch(`${url}/usage`, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    return (await res.json()) as ProxyLiveUsageResponse;
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to fetch proxy usage.' };
+  }
+}
+
 export interface StreamChatResult {
   text: string;
   usage: TokenUsage;

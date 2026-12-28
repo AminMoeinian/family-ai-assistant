@@ -1016,6 +1016,109 @@ function bumpServerDaily(uid: string, today: string): number {
 
 let modelsCache: { data: Record<string, unknown>; expiresAt: number } | null = null;
 
+// =============================================================================
+// Live Multi-App Proxy Usage Tracker (Hearth AI + SedaNote + any sibling app)
+// =============================================================================
+
+interface UsageBucket {
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
+interface RecentProxyCall {
+  ts: number;
+  app: string;
+  provider: string;
+  modelId: string;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  estimated: boolean;
+}
+
+const proxyUsageState = {
+  date: new Date().toISOString().slice(0, 10),
+  startedAt: new Date().toISOString(),
+  byApp: {} as Record<string, UsageBucket>,
+  byProvider: {} as Record<string, UsageBucket>,
+  byModel: {} as Record<string, UsageBucket & { app: string; provider: string; modelId: string }>,
+  recentCalls: [] as RecentProxyCall[],
+};
+
+function resetProxyUsageIfNewDay(): void {
+  const today = new Date().toISOString().slice(0, 10);
+  if (proxyUsageState.date !== today) {
+    proxyUsageState.date = today;
+    proxyUsageState.startedAt = new Date().toISOString();
+    proxyUsageState.byApp = {};
+    proxyUsageState.byProvider = {};
+    proxyUsageState.byModel = {};
+    proxyUsageState.recentCalls = [];
+  }
+}
+
+function addToBucket(b: UsageBucket, inp: number, out: number, tot: number): void {
+  b.requests += 1;
+  b.inputTokens += inp;
+  b.outputTokens += out;
+  b.totalTokens += tot;
+}
+
+function recordProxyUsage(entry: {
+  app: string;
+  provider: string;
+  modelId: string;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  estimated: boolean;
+}): void {
+  resetProxyUsageIfNewDay();
+  const inp = Math.max(0, Math.round(entry.inputTokens));
+  const out = Math.max(0, Math.round(entry.outputTokens));
+  const tot = Math.max(inp + out, Math.round(entry.totalTokens));
+
+  if (!proxyUsageState.byApp[entry.app]) {
+    proxyUsageState.byApp[entry.app] = { requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+  }
+  addToBucket(proxyUsageState.byApp[entry.app], inp, out, tot);
+
+  if (!proxyUsageState.byProvider[entry.provider]) {
+    proxyUsageState.byProvider[entry.provider] = { requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+  }
+  addToBucket(proxyUsageState.byProvider[entry.provider], inp, out, tot);
+
+  const modelKey = `${entry.app}|${entry.provider}|${entry.modelId}`;
+  if (!proxyUsageState.byModel[modelKey]) {
+    proxyUsageState.byModel[modelKey] = {
+      app: entry.app,
+      provider: entry.provider,
+      modelId: entry.modelId,
+      requests: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    };
+  }
+  addToBucket(proxyUsageState.byModel[modelKey], inp, out, tot);
+
+  proxyUsageState.recentCalls.unshift({
+    ts: Date.now(),
+    app: entry.app,
+    provider: entry.provider,
+    modelId: entry.modelId,
+    inputTokens: inp,
+    outputTokens: out,
+    totalTokens: tot,
+    estimated: entry.estimated,
+  });
+  if (proxyUsageState.recentCalls.length > 30) {
+    proxyUsageState.recentCalls.length = 30;
+  }
+}
+
 function jsonResponse(
   body: Record<string, unknown>,
   status: number,
@@ -1518,7 +1621,8 @@ async function openUpstreamStream(opts: {
 function normalizeSseStream(
   upstream: Response,
   provider: ProviderId,
-  routedMeta?: { provider: ProviderId; modelId: string; webSearched?: boolean }
+  routedMeta?: { provider: ProviderId; modelId: string; webSearched?: boolean },
+  usageTrack?: { app: string; estimatedInputTokens: number }
 ): ReadableStream {
   const reader = upstream.body!.getReader();
   const decoder = new TextDecoder('utf-8');
@@ -1527,6 +1631,7 @@ function normalizeSseStream(
   let inputTokens = 0;
   let outputTokens = 0;
   let totalTokens = 0;
+  let outputChars = 0;
   let sentRouted = false;
   let inThinkBlock = false;
   let thinkCarry = '';
@@ -1596,14 +1701,28 @@ function normalizeSseStream(
               encoder.encode(`data: ${JSON.stringify({ token: sourcesMd })}\n\n`)
             );
           }
-          const usagePayload =
-            totalTokens > 0 || inputTokens > 0 || outputTokens > 0
-              ? {
-                  inputTokens,
-                  outputTokens,
-                  totalTokens: totalTokens || inputTokens + outputTokens,
-                }
-              : undefined;
+          const hasRealUsage = totalTokens > 0 || inputTokens > 0 || outputTokens > 0;
+          const usagePayload = hasRealUsage
+            ? {
+                inputTokens,
+                outputTokens,
+                totalTokens: totalTokens || inputTokens + outputTokens,
+              }
+            : undefined;
+          if (usageTrack && routedMeta) {
+            const estOut = Math.max(1, Math.ceil(outputChars / 3.5));
+            const finalIn = hasRealUsage && inputTokens > 0 ? inputTokens : usageTrack.estimatedInputTokens;
+            const finalOut = hasRealUsage && outputTokens > 0 ? outputTokens : estOut;
+            recordProxyUsage({
+              app: usageTrack.app,
+              provider: routedMeta.provider,
+              modelId: routedMeta.modelId,
+              inputTokens: finalIn,
+              outputTokens: finalOut,
+              totalTokens: hasRealUsage && totalTokens > 0 ? totalTokens : finalIn + finalOut,
+              estimated: !hasRealUsage,
+            });
+          }
           controller.enqueue(
             encoder.encode(
               `data: ${JSON.stringify({ done: true, ...(usagePayload ? { usage: usagePayload } : {}) })}\n\n`
@@ -1672,6 +1791,7 @@ function normalizeSseStream(
             if (token) {
               const visibleToken = provider === 'gemini' || provider === 'anthropic' ? token : stripThinkChunk(token);
               if (visibleToken) {
+                outputChars += visibleToken.length;
                 controller.enqueue(encoder.encode(`data: ${JSON.stringify({ token: visibleToken })}\n\n`));
               }
             }
@@ -1748,6 +1868,39 @@ export default {
       const modelsPayload = { ok: true, models: modelsByProvider };
       modelsCache = { data: modelsPayload, expiresAt: Date.now() + 10 * 60 * 1000 };
       return jsonResponse(modelsPayload, 200, cors);
+    }
+
+    // 2.5 Admin-only live proxy usage breakdown across Hearth AI + sibling apps (e.g. SedaNote)
+    if (url.pathname === '/usage' && req.method === 'GET') {
+      const authHeader = req.headers.get('Authorization') || '';
+      if (!authHeader.startsWith('Bearer ')) {
+        return jsonResponse({ error: 'Missing Authorization Bearer token.' }, 401, cors);
+      }
+      const idToken = authHeader.slice(7).trim();
+      let verified: { uid: string; email: string };
+      try {
+        verified = await verifyFirebaseIdToken(idToken, env.FIREBASE_PROJECT_ID);
+      } catch {
+        return jsonResponse({ error: 'Invalid or expired sign-in token.' }, 401, cors);
+      }
+      const adminMember = await fetchApprovedMember(env.FIREBASE_PROJECT_ID, verified.uid, idToken);
+      if (!adminMember || adminMember.status !== 'approved' || adminMember.role !== 'admin') {
+        return jsonResponse({ error: 'Admin access required.' }, 403, cors);
+      }
+      resetProxyUsageIfNewDay();
+      return jsonResponse(
+        {
+          ok: true,
+          date: proxyUsageState.date,
+          startedAt: proxyUsageState.startedAt,
+          byApp: proxyUsageState.byApp,
+          byProvider: proxyUsageState.byProvider,
+          byModel: Object.values(proxyUsageState.byModel).sort((a, b) => b.totalTokens - a.totalTokens),
+          recentCalls: proxyUsageState.recentCalls,
+        },
+        200,
+        cors
+      );
     }
 
     // 3. Authenticated chat proxy (`POST /chat`)
@@ -2071,12 +2224,25 @@ export default {
         }
 
         if (upstream.ok && upstream.body) {
+          const rawAppHeader = (req.headers.get('X-App-Source') || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32);
+          const appSource = rawAppHeader || (internalHeader ? 'sedanote' : 'hearth-ai');
+          const estInChars =
+            effectiveSystemPrompt.length +
+            body.messages.reduce((sum, m) => sum + (m.content?.length || 0), 0);
           return new Response(
-            normalizeSseStream(upstream, c.provider, {
-              provider: c.provider,
-              modelId: c.modelId,
-              webSearched: didWebSearch,
-            }),
+            normalizeSseStream(
+              upstream,
+              c.provider,
+              {
+                provider: c.provider,
+                modelId: c.modelId,
+                webSearched: didWebSearch,
+              },
+              {
+                app: appSource,
+                estimatedInputTokens: Math.max(1, Math.ceil(estInChars / 3.5)),
+              }
+            ),
             {
               status: 200,
               headers: {
