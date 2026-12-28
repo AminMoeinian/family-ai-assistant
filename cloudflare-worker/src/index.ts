@@ -740,8 +740,10 @@ const FREE_FAILOVER_CHAIN: Array<{ provider: ProviderId; modelId: string }> = [
   { provider: 'gemini', modelId: 'gemini-3.8-flash' },
   { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
   { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
-  { provider: 'nvidia', modelId: 'mistralai/mistral-large-4-1t-a52b' },
+  { provider: 'mistral', modelId: 'mistral-medium-3.5' },
+  { provider: 'openrouter', modelId: 'z-ai/glm-5.3:free' },
   { provider: 'openrouter', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
+  { provider: 'nvidia', modelId: 'qwen/qwen4-35b-a3b' },
   { provider: 'gemini', modelId: 'gemini-3.5-flash-lite' },
 ];
 
@@ -892,7 +894,8 @@ function pickAutoCandidates(
       { provider: 'gemini', modelId: 'gemini-4-hydrogen' },
       { provider: 'groq', modelId: 'qwen/qwen3.8-27b' },
       { provider: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro' },
-      { provider: 'nvidia', modelId: 'mistralai/mistral-large-4-1t-a52b' },
+      { provider: 'mistral', modelId: 'mistral-medium-3.5' },
+      { provider: 'openrouter', modelId: 'z-ai/glm-5.3:free' },
       { provider: 'groq', modelId: 'openai/gpt-oss-120b' },
       { provider: 'openrouter', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
       { provider: 'gemini', modelId: 'gemini-3.8-flash' },
@@ -1956,6 +1959,12 @@ export default {
         }
         effectiveSystemPrompt += `\n\n### Live Web Search Status (${todayIso})\nLive web search ran for "${searchOut.query}" and returned no verified matching public web results. Be completely honest and say you could not find verified live web results for "${searchOut.query}" (and mention that adding a free Tavily or Serper search key on the server unlocks full Google-grade web search). NEVER invent fake people, fake biographies, or unrelated guesses!`;
       }
+    }
+
+    // Gracefully redirect removed NVIDIA Mistral Large 4 ID to live Mistral Medium 3.5
+    if (body.provider === 'nvidia' && body.modelId === 'mistralai/mistral-large-4-1t-a52b') {
+      body.provider = 'mistral';
+      body.modelId = 'mistral-medium-3.5';
     }
 
     const isAuto = body.provider === 'auto' || body.modelId === 'auto';
