@@ -1473,6 +1473,7 @@ async function openUpstreamStream(opts: {
   systemPrompt: string;
   messages: ChatTurn[];
   thinkingEffort: ThinkingEffort;
+  maxTokens?: number;
   enableWebSearch?: boolean;
   origin: string;
 }): Promise<Response> {
@@ -1498,13 +1499,16 @@ async function openUpstreamStream(opts: {
         : opts.thinkingEffort === 'high'
           ? 6144
           : 1024;
+    const geminiBaseMax =
+      opts.maxTokens ?? (opts.thinkingEffort === 'high' ? 12288 : 8192);
+    const geminiMaxOutputTokens = Math.min(16384, Math.max(geminiBaseMax, thinkingBudget + 4096));
     return fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: finalSystemPrompt }] },
         generationConfig: {
-          maxOutputTokens: opts.thinkingEffort === 'high' ? 8192 : 4096,
+          maxOutputTokens: geminiMaxOutputTokens,
           thinkingConfig: { thinkingBudget },
         },
         ...(opts.enableWebSearch ? { tools: [{ google_search: {} }] } : {}),
@@ -1543,7 +1547,7 @@ async function openUpstreamStream(opts: {
       },
       body: JSON.stringify({
         model: opts.modelId,
-        max_tokens: opts.thinkingEffort === 'high' ? 8192 : 4096,
+        max_tokens: Math.min(8192, opts.maxTokens ?? (opts.thinkingEffort === 'high' ? 8192 : 4096)),
         stream: true,
         system: finalSystemPrompt,
         messages: opts.messages.slice(-30).map((m) => {
@@ -1593,7 +1597,7 @@ async function openUpstreamStream(opts: {
     body: JSON.stringify({
       model: effectiveModelId,
       stream: true,
-      max_tokens: opts.thinkingEffort === 'high' ? 8192 : 4096,
+      max_tokens: Math.min(8192, opts.maxTokens ?? (opts.thinkingEffort === 'high' ? 8192 : 4096)),
       ...(supportsStreamOptions ? { stream_options: { include_usage: true } } : {}),
       ...(groqReasoningHidden ? { reasoning_format: 'hidden' } : {}),
       messages: [
@@ -2010,6 +2014,7 @@ export default {
       systemPrompt?: string;
       messages?: ChatTurn[];
       thinkingEffort?: ThinkingEffort;
+      maxTokens?: number;
       enableWebSearch?: boolean;
       webSearchMode?: 'off' | 'auto' | 'on';
       supportsFailover?: boolean;
@@ -2047,6 +2052,10 @@ export default {
       body.thinkingEffort === 'low' || body.thinkingEffort === 'high'
         ? body.thinkingEffort
         : 'medium';
+    const requestedMaxTokens =
+      typeof body.maxTokens === 'number' && Number.isFinite(body.maxTokens)
+        ? Math.max(512, Math.min(16384, Math.round(body.maxTokens)))
+        : undefined;
 
     // Smart Auto Web Search: runs automatically when needed in 'auto' mode, or always in 'on' mode!
     const effectiveSearchMode: 'off' | 'auto' | 'on' =
@@ -2190,6 +2199,7 @@ export default {
                 systemPrompt: effectiveSystemPrompt,
                 messages: body.messages,
                 thinkingEffort: effort,
+                maxTokens: requestedMaxTokens,
                 enableWebSearch: wantGeminiTool,
                 origin: req.headers.get('Origin') || '',
               }),
@@ -2218,6 +2228,7 @@ export default {
             systemPrompt: effectiveSystemPrompt,
             messages: body.messages,
             thinkingEffort: effort,
+            maxTokens: requestedMaxTokens,
             enableWebSearch: false,
             origin: req.headers.get('Origin') || '',
           });
